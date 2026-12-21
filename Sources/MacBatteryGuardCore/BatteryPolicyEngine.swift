@@ -1,0 +1,428 @@
+import Foundation
+
+public enum CalibrationStage: String, Codable, Sendable, Equatable {
+    case idle
+    case chargingTo100
+    case dischargingTo15
+    case rechargingTo100
+    case dischargingToTarget
+}
+
+public enum GuardPhase: String, Codable, Sendable, Equatable {
+    case onBattery
+    case charging
+    case holdingAtLimit
+    case sailingResting
+    case thermalPaused
+    case topUpCharging
+    case topUpFull
+    case calibrating
+    case unsupported
+}
+
+public enum HardwareAction: Codable, Sendable, Equatable {
+    case allowCharging
+    case inhibitCharging
+    case setFirmwareHysteresis(lower: Int, upper: Int)
+    case disableFirmwareHysteresis
+    case forceDischarge
+    case noChange
+}
+
+public struct PolicyDecision: Codable, Sendable, Equatable {
+    public let phase: GuardPhase
+    public let action: HardwareAction
+    public let magSafeLED: MagSafeLEDState
+    public let reason: String
+    public let calibrationStage: CalibrationStage
+    public let topUpActive: Bool
+    public let calibrationDue: Bool
+}
+
+public struct BatteryPolicyEngine: Sendable {
+    public private(set) var calibrationStage: CalibrationStage = .idle
+    public private(set) var topUpActive: Bool = false
+    public private(set) var topUpReachedFull: Bool = false
+    public private(set) var isThermalPaused: Bool = false
+    public private(set) var isSailingResting: Bool = false
+    public private(set) var lastCalibrationCompletedDate: Date?
+
+    public init(lastCalibrationDate: Date? = nil) {
+        self.lastCalibrationCompletedDate = lastCalibrationDate
+    }
+
+    public mutating func startTopUp() {
+        calibrationStage = .idle
+        topUpActive = true
+        topUpReachedFull = false
+    }
+
+    public mutating func cancelTopUp() {
+        topUpActive = false
+        topUpReachedFull = false
+    }
+
+    public mutating func startCalibration() {
+        topUpActive = false
+        topUpReachedFull = false
+        calibrationStage = .chargingTo100
+    }
+
+    public mutating func cancelCalibration() {
+        calibrationStage = .idle
+    }
+
+    public mutating func evaluate(
+        snapshot: BatterySnapshot,
+        settings: AppSettings,
+        capabilities: SMCCapabilities,
+        now: Date = Date()
+    ) -> PolicyDecision {
+        let policy = settings.effectivePolicy
+        let calibrationDue = isCalibrationDue(
+            intervalDays: policy.calibrationIntervalDays,
+            lastDate: lastCalibrationCompletedDate ?? settings.lastCalibrationDate,
+            now: now
+        )
+
+        guard capabilities.chargeBackend != .unsupported else {
+            return PolicyDecision(
+                phase: .unsupported,
+                action: .noChange,
+                magSafeLED: .system,
+                reason: "No writable SMC charging keys available on this Mac.",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Unplugged handling: reset transient states safely
+        if !snapshot.externalConnected {
+            if calibrationStage != .idle {
+                calibrationStage = .idle
+            }
+            if topUpActive && topUpReachedFull {
+                topUpActive = false
+                topUpReachedFull = false
+            }
+            if snapshot.percentage <= policy.sailingLower {
+                isSailingResting = false
+            }
+            isThermalPaused = false
+            return PolicyDecision(
+                phase: .onBattery,
+                action: .noChange,
+                magSafeLED: .system,
+                reason: "Running on battery (\(snapshot.percentage)%).",
+                calibrationStage: calibrationStage,
+                topUpActive: topUpActive,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Thermal Guard check (applies to normal, sailing, top-up, and calibration)
+        if policy.thermalGuardEnabled && snapshot.temperatureC > 0 {
+            let pauseThreshold = calibrationStage == .idle
+                ? policy.thermalPauseC
+                : policy.thermalPauseC + 4.0
+            if !isThermalPaused && snapshot.temperatureC >= pauseThreshold {
+                isThermalPaused = true
+            } else if isThermalPaused && snapshot.temperatureC <= policy.thermalResumeC {
+                isThermalPaused = false
+            }
+        } else {
+            isThermalPaused = false
+        }
+
+        if isThermalPaused {
+            let action: HardwareAction = capabilities.chargeBackend == .firmwareHysteresis
+                ? .setFirmwareHysteresis(lower: 40, upper: min(max(45, snapshot.percentage - 1), 50))
+                : .inhibitCharging
+            return PolicyDecision(
+                phase: .thermalPaused,
+                action: action,
+                magSafeLED: .green,
+                reason: String(format: "Thermal guard active (%.1f°C ≥ %.1f°C). Charging paused until %.1f°C.",
+                               snapshot.temperatureC, policy.thermalPauseC, policy.thermalResumeC),
+                calibrationStage: calibrationStage,
+                topUpActive: topUpActive,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Calibration state machine (requires adapter control for forced discharge)
+        if calibrationStage != .idle {
+            return evaluateCalibration(
+                snapshot: snapshot,
+                policy: policy,
+                capabilities: capabilities,
+                now: now,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Top Up to 100% override
+        if topUpActive {
+            if snapshot.percentage >= 100 || snapshot.fullyCharged {
+                topUpReachedFull = true
+                return PolicyDecision(
+                    phase: .topUpFull,
+                    action: capabilities.chargeBackend == .firmwareHysteresis
+                        ? .disableFirmwareHysteresis
+                        : .allowCharging,
+                    magSafeLED: .green,
+                    reason: "Top Up complete (100%). Will auto-reset when unplugged.",
+                    calibrationStage: .idle,
+                    topUpActive: true,
+                    calibrationDue: calibrationDue
+                )
+            }
+            return PolicyDecision(
+                phase: .topUpCharging,
+                action: capabilities.chargeBackend == .firmwareHysteresis
+                    ? .disableFirmwareHysteresis
+                    : .allowCharging,
+                magSafeLED: .orange,
+                reason: "Top Up to 100% in progress (\(snapshot.percentage)%).",
+                calibrationStage: .idle,
+                topUpActive: true,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Normal Auto-Optimal or Manual mode
+        if policy.upperLimit >= 100 {
+            isSailingResting = false
+            return PolicyDecision(
+                phase: snapshot.percentage >= 100 ? .holdingAtLimit : .charging,
+                action: capabilities.chargeBackend == .firmwareHysteresis
+                    ? .disableFirmwareHysteresis
+                    : .allowCharging,
+                magSafeLED: snapshot.percentage >= 100 ? .green : .orange,
+                reason: "Charge limit set to 100% (normal charging).",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Hardware firmware hysteresis (macOS 27+ bfF0/bfD0/bfE0)
+        if capabilities.chargeBackend == .firmwareHysteresis {
+            let lower = policy.sailingEnabled ? policy.sailingLower : max(40, policy.upperLimit - 1)
+            let phase: GuardPhase
+            if snapshot.percentage >= policy.upperLimit {
+                isSailingResting = true
+                phase = .holdingAtLimit
+            } else if isSailingResting && snapshot.percentage > lower {
+                phase = .sailingResting
+            } else {
+                isSailingResting = false
+                phase = .charging
+            }
+            return PolicyDecision(
+                phase: phase,
+                action: .setFirmwareHysteresis(lower: lower, upper: policy.upperLimit),
+                magSafeLED: phase == .charging ? .orange : .green,
+                reason: "Firmware hysteresis active: \(lower)%–\(policy.upperLimit)% (now \(snapshot.percentage)%).",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // Direct charging control (CHTE / CH0B+CH0C) with software Sailing hysteresis
+        if snapshot.percentage >= policy.upperLimit {
+            isSailingResting = true
+            return PolicyDecision(
+                phase: .holdingAtLimit,
+                action: .inhibitCharging,
+                magSafeLED: .green,
+                reason: "Holding at \(policy.upperLimit)% limit (now \(snapshot.percentage)%, sailing floor \(policy.sailingLower)%).",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        if policy.sailingEnabled && isSailingResting && snapshot.percentage > policy.sailingLower {
+            return PolicyDecision(
+                phase: .sailingResting,
+                action: .inhibitCharging,
+                magSafeLED: .green,
+                reason: "Sailing mode resting (\(snapshot.percentage)% > \(policy.sailingLower)% floor).",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        isSailingResting = false
+        return PolicyDecision(
+            phase: .charging,
+            action: .allowCharging,
+            magSafeLED: .orange,
+            reason: "Charging toward \(policy.upperLimit)% target (now \(snapshot.percentage)%).",
+            calibrationStage: .idle,
+            topUpActive: false,
+            calibrationDue: calibrationDue
+        )
+    }
+
+    private mutating func evaluateCalibration(
+        snapshot: BatterySnapshot,
+        policy: EffectiveBatteryPolicy,
+        capabilities: SMCCapabilities,
+        now: Date,
+        calibrationDue: Bool
+    ) -> PolicyDecision {
+        guard capabilities.adapterBackend != .unsupported else {
+            calibrationStage = .idle
+            return PolicyDecision(
+                phase: .unsupported,
+                action: .allowCharging,
+                magSafeLED: .system,
+                reason: "Calibration cancelled: adapter discharge SMC key not supported.",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        switch calibrationStage {
+        case .idle:
+            return PolicyDecision(
+                phase: .charging,
+                action: .allowCharging,
+                magSafeLED: .orange,
+                reason: "Calibration idle.",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+
+        case .chargingTo100:
+            if snapshot.percentage >= 100 || snapshot.fullyCharged {
+                calibrationStage = .dischargingTo15
+                return PolicyDecision(
+                    phase: .calibrating,
+                    action: .forceDischarge,
+                    magSafeLED: .off,
+                    reason: "Calibration (2/4): Discharging to 15% on plugged-in power (\(snapshot.percentage)%).",
+                    calibrationStage: .dischargingTo15,
+                    topUpActive: false,
+                    calibrationDue: calibrationDue
+                )
+            }
+            return PolicyDecision(
+                phase: .calibrating,
+                action: capabilities.chargeBackend == .firmwareHysteresis
+                    ? .disableFirmwareHysteresis
+                    : .allowCharging,
+                magSafeLED: .orange,
+                reason: "Calibration (1/4): Charging to 100% (\(snapshot.percentage)%).",
+                calibrationStage: .chargingTo100,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+
+        case .dischargingTo15:
+            if snapshot.percentage <= 15 {
+                calibrationStage = .rechargingTo100
+                return PolicyDecision(
+                    phase: .calibrating,
+                    action: capabilities.chargeBackend == .firmwareHysteresis
+                        ? .disableFirmwareHysteresis
+                        : .allowCharging,
+                    magSafeLED: .orange,
+                    reason: "Calibration (3/4): Recharging to 100% (\(snapshot.percentage)%).",
+                    calibrationStage: .rechargingTo100,
+                    topUpActive: false,
+                    calibrationDue: calibrationDue
+                )
+            }
+            return PolicyDecision(
+                phase: .calibrating,
+                action: .forceDischarge,
+                magSafeLED: .off,
+                reason: "Calibration (2/4): Discharging to 15% (\(snapshot.percentage)%).",
+                calibrationStage: .dischargingTo15,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+
+        case .rechargingTo100:
+            if snapshot.percentage >= 100 || snapshot.fullyCharged {
+                if policy.upperLimit < 100 {
+                    calibrationStage = .dischargingToTarget
+                    return PolicyDecision(
+                        phase: .calibrating,
+                        action: .forceDischarge,
+                        magSafeLED: .off,
+                        reason: "Calibration (4/4): Discharging back to \(policy.upperLimit)% (\(snapshot.percentage)%).",
+                        calibrationStage: .dischargingToTarget,
+                        topUpActive: false,
+                        calibrationDue: calibrationDue
+                    )
+                } else {
+                    calibrationStage = .idle
+                    lastCalibrationCompletedDate = now
+                    return PolicyDecision(
+                        phase: .holdingAtLimit,
+                        action: .allowCharging,
+                        magSafeLED: .green,
+                        reason: "Calibration complete.",
+                        calibrationStage: .idle,
+                        topUpActive: false,
+                        calibrationDue: false
+                    )
+                }
+            }
+            return PolicyDecision(
+                phase: .calibrating,
+                action: capabilities.chargeBackend == .firmwareHysteresis
+                    ? .disableFirmwareHysteresis
+                    : .allowCharging,
+                magSafeLED: .orange,
+                reason: "Calibration (3/4): Recharging to 100% (\(snapshot.percentage)%).",
+                calibrationStage: .rechargingTo100,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+
+        case .dischargingToTarget:
+            if snapshot.percentage <= policy.upperLimit {
+                calibrationStage = .idle
+                lastCalibrationCompletedDate = now
+                isSailingResting = true
+                let holdAction: HardwareAction = capabilities.chargeBackend == .firmwareHysteresis
+                    ? .setFirmwareHysteresis(lower: policy.sailingLower, upper: policy.upperLimit)
+                    : .inhibitCharging
+                return PolicyDecision(
+                    phase: .holdingAtLimit,
+                    action: holdAction,
+                    magSafeLED: .green,
+                    reason: "Calibration complete! Back to \(policy.upperLimit)% hold.",
+                    calibrationStage: .idle,
+                    topUpActive: false,
+                    calibrationDue: false
+                )
+            }
+            return PolicyDecision(
+                phase: .calibrating,
+                action: .forceDischarge,
+                magSafeLED: .off,
+                reason: "Calibration (4/4): Discharging to \(policy.upperLimit)% (\(snapshot.percentage)%).",
+                calibrationStage: .dischargingToTarget,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+    }
+
+    private func isCalibrationDue(intervalDays: Int, lastDate: Date?, now: Date) -> Bool {
+        guard let lastDate else { return false }
+        let elapsed = now.timeIntervalSince(lastDate)
+        return elapsed >= Double(intervalDays) * 86_400.0
+    }
+}
