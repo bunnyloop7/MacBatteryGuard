@@ -511,13 +511,15 @@ struct BatteryTab: View {
                     .frame(height: 84)
                 }
             case .power:
-                Chart(samples) { sample in
+                Chart {
                     RuleMark(y: .value("기준", 0))
                         .foregroundStyle(.secondary.opacity(0.35))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3]))
-                    LineMark(x: .value("시각", sample.date), y: .value("전력", sample.powerW))
-                        .foregroundStyle(.blue)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                    ForEach(samples) { sample in
+                        LineMark(x: .value("시각", sample.date), y: .value("전력", sample.powerW))
+                            .foregroundStyle(.blue)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                    }
                 }
                 .frame(height: 84)
             case .health:
@@ -549,7 +551,11 @@ struct BatteryTab: View {
             } else {
                 let minH = max(50.0, (records.map(\.healthPercent).min() ?? 80.0) - 5.0)
                 Chart(records) { rec in
-                    AreaMark(x: .value("날짜", rec.date), y: .value("수명", rec.healthPercent))
+                    // From the bottom of the scale: an area from 0 would be drawn over the cards below.
+                    AreaMark(
+                        x: .value("날짜", rec.date),
+                        yStart: .value("바닥", minH), yEnd: .value("수명", rec.healthPercent)
+                    )
                         .foregroundStyle(.green.opacity(0.2))
                     LineMark(x: .value("날짜", rec.date), y: .value("수명", rec.healthPercent))
                         .foregroundStyle(.green)

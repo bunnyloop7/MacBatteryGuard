@@ -170,6 +170,25 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
     }
 }
 
+/// Tells a charger that is too weak from the moments after plugging in and from short peaks.
+public struct SlowChargerDetector: Sendable {
+    public static let confirmSeconds: TimeInterval = 60
+    private var since: Date?
+
+    public init() {}
+
+    /// `wantsCharge` is true while the battery should be filling up.
+    public mutating func update(snapshot: BatterySnapshot, wantsCharge: Bool, now: Date = Date()) -> Bool {
+        guard wantsCharge, snapshot.externalConnected, snapshot.powerW < -1.5 else {
+            since = nil
+            return false
+        }
+        let start = since ?? now
+        since = start
+        return now.timeIntervalSince(start) >= Self.confirmSeconds
+    }
+}
+
 /// Turns readings into alerts that fire once, when something starts being true.
 public struct AlertTracker: Sendable {
     public static let lowLevel = 20
@@ -200,6 +219,7 @@ public struct AlertTracker: Sendable {
         lowLevel: Int,
         hotC: Double,
         isSlowCharger: Bool,
+        isTopUpFull: Bool = false,
         calibrationCompletedDate: Date?,
         calibrationSnoozed: Bool
     ) -> [AlertKind] {
@@ -211,7 +231,7 @@ public struct AlertTracker: Sendable {
         if !snapshot.externalConnected, snapshot.percentage <= lowLevel { now.insert(.lowBattery) }
         if snapshot.temperatureC >= (active.contains(.hot) ? hotC - 2 : hotC) { now.insert(.hot) }
         if decision?.phase == .thermalPaused { now.insert(.thermalPaused) }
-        if decision?.phase == .topUpFull { now.insert(.topUpComplete) }
+        if isTopUpFull || decision?.phase == .topUpFull { now.insert(.topUpComplete) }
         if decision?.calibrationDue == true && !calibrationSnoozed { now.insert(.calibrationDue) }
         if isSlowCharger { now.insert(.slowCharger) }
 

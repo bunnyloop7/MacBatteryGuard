@@ -57,11 +57,7 @@ struct HeaderCard: View {
 
                     HStack(spacing: 10) {
                         Text(String(format: "수명 %.1f%%", vm.snapshot.healthPercent))
-                        if let rated = vm.snapshot.designCycleCount {
-                            Text("사이클 \(vm.snapshot.cycleCount)/\(rated)회")
-                        } else {
-                            Text("사이클 \(vm.snapshot.cycleCount)회")
-                        }
+                        Text("사이클 \(vm.snapshot.cycleCount)회")
                         Text(vm.backendLabel)
                     }
                     .font(.caption2)

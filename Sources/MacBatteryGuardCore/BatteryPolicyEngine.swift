@@ -21,6 +21,9 @@ public enum GuardPhase: String, Codable, Sendable, Equatable {
     case paused
     case discharging
     case unsupported
+
+    /// Elsewhere the battery may drain on purpose, for example down to a lowered limit.
+    public var wantsCharge: Bool { self == .charging || self == .topUpCharging }
 }
 
 public enum HardwareAction: Codable, Sendable, Equatable {

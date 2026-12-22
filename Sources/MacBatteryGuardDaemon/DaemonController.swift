@@ -73,6 +73,7 @@ final class DaemonController: @unchecked Sendable {
             snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit
         )
         if settings.effectivePolicy.autoCalibrationEnabled, decision.calibrationDue, !isSuspended,
+           settings.extra.calibrationSnoozedUntil.map({ Date() >= $0 }) ?? true,
            snapshot.externalConnected, decision.calibrationStage == .idle, !decision.topUpActive,
            engine.holdTarget == nil, capabilities.canDischarge {
             engine.startCalibration()

@@ -770,6 +770,53 @@ enum SelfTestRunner {
             "\(String(describing: avgSys)) \(String(describing: estMins))"
         )
 
+        // Hours on the charger before unplugging must not stretch the estimate.
+        var unplugged = PowerRollingAverage()
+        for minute in 0..<14 {
+            unplugged.record(makeSnapshot(pct: 50, charging: false), now: now.addingTimeInterval(Double(minute) * 60))
+        }
+        let unpluggedAt = now.addingTimeInterval(14 * 60)
+        unplugged.record(s20, now: unpluggedAt)
+        let afterUnplug = unplugged.estimatedMinutesToEmpty(snapshot: s20, minutes: 15, now: unpluggedAt)
+        check(
+            afterUnplug == 90, "Time left after unplugging counts only readings on battery", "\(String(describing: afterUnplug))"
+        )
+
+        var slow = SlowChargerDetector()
+        let draining = BatterySnapshot(
+            percentage: 70, isCharging: false, externalConnected: true, fullyCharged: false,
+            temperatureC: 30, voltageV: 12.0, amperageA: -1.0, powerW: -12.0, adapterWatts: 20,
+            cycleCount: 10, healthPercent: 100, designCapacityMAh: 6000, maxCapacityMAh: 6000
+        )
+        let slowSteps = [
+            slow.update(snapshot: draining, wantsCharge: true, now: now),
+            slow.update(snapshot: draining, wantsCharge: true, now: now.addingTimeInterval(55)),
+            slow.update(snapshot: draining, wantsCharge: true, now: now.addingTimeInterval(60)),
+            slow.update(snapshot: makeSnapshot(pct: 70), wantsCharge: true, now: now.addingTimeInterval(65)),
+            slow.update(snapshot: draining, wantsCharge: true, now: now.addingTimeInterval(70)),
+            slow.update(snapshot: draining, wantsCharge: false, now: now.addingTimeInterval(200))
+        ]
+        check(
+            slowSteps == [false, false, true, false, false, false]
+                && GuardPhase.charging.wantsCharge && !GuardPhase.holdingAtLimit.wantsCharge
+                && !GuardPhase.discharging.wantsCharge,
+            "A weak charger is reported after a minute of draining, never while the battery drains on purpose",
+            "\(slowSteps)"
+        )
+
+        var nativeTopUp = AlertTracker()
+        func nativeAlerts(_ pct: Int, full: Bool) -> [AlertKind] {
+            nativeTopUp.update(
+                snapshot: makeSnapshot(pct: pct), limit: 100, decision: nil, lowLevel: 20, hotC: 40,
+                isSlowCharger: false, isTopUpFull: full, calibrationCompletedDate: nil, calibrationSnoozed: false
+            )
+        }
+        let topUpSteps = [nativeAlerts(90, full: false), nativeAlerts(100, full: true), nativeAlerts(100, full: true)]
+        check(
+            topUpSteps == [[], [.limitReached, .topUpComplete], []],
+            "Top Up without the helper also announces 100%, once", "\(topUpSteps)"
+        )
+
         // 7. Extended AlertTracker + Energiza conflict detection + resilient ExtraSettings decoding
         var tracker = AlertTracker()
         let calDueDecision = PolicyDecision(

@@ -30,6 +30,8 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var hotkeyWarning: String?
     @Published var lastError: String?
     @Published var statusNotice: String?
+    /// True while the battery drains although it should be charging.
+    @Published private(set) var isSlowCharger = false
     @Published var launchAtLogin: Bool = false
 
     /// macOS 27+ keeps a charge limit itself, which the app can change without the helper.
@@ -70,6 +72,12 @@ final class AppViewModel: ObservableObject {
     private var historyDirty = false
     private var lastHistorySave: Date = .distantPast
     private var helperError: String?
+    /// Not `lastCalibrationDate`, which also changes when automatic calibration is switched on.
+    private var finishedCalibration: Date?
+    private var slowCharger = SlowChargerDetector()
+    /// Sent one after another. The helper answers in parallel, so an older limit could arrive last.
+    private var helperCommands: [HelperCommand] = []
+    private var isSendingHelperCommands = false
 
     init() {
         self.telemetry = BatteryTelemetryReader(smc: smc)
@@ -222,6 +230,9 @@ final class AppViewModel: ObservableObject {
         updateAwake(workingAgents: settings.agentAwake.enabled ? reading.workingAgents : [])
         if usesNativeLimit { applyNativeLimit(reading.limit, epoch: epoch) }
 
+        let wantsCharge = usesNativeLimit ? nativePhase == .waiting : decision?.phase.wantsCharge == true
+        let isSlow = slowCharger.update(snapshot: snapshot, wantsCharge: wantsCharge && conflicts.isEmpty)
+        if isSlowCharger != isSlow { isSlowCharger = isSlow }
         powerAverage.record(snapshot)
         if history.record(snapshot) { historyDirty = true }
         if historyDirty, Date().timeIntervalSince(lastHistorySave) >= 60 {
@@ -237,10 +248,12 @@ final class AppViewModel: ObservableObject {
             lowLevel: extra.lowBatteryAlertLevel,
             hotC: extra.hotAlertC,
             isSlowCharger: isSlowCharger,
-            calibrationCompletedDate: settings.lastCalibrationDate,
+            isTopUpFull: usesNativeLimit && settings.topUp?.reachedFull == true,
+            calibrationCompletedDate: finishedCalibration,
             calibrationSnoozed: isCalibrationSnoozed
         )
-        for alert in alerts { notify(alert) }
+        let announcesTopUp = alerts.contains(.topUpComplete) && extra.alerts.contains(.topUpComplete)
+        for alert in alerts where !(announcesTopUp && alert == .limitReached) { notify(alert) }
         runSchedule()
     }
 
@@ -266,6 +279,7 @@ final class AppViewModel: ObservableObject {
                 $0.lastCalibrationDate = calibrated
                 $0.extra.calibrationSnoozedUntil = nil
             }
+            if !isNew { finishedCalibration = calibrated }
         }
         guard isNew else { return }
         saveSettings {
@@ -277,18 +291,6 @@ final class AppViewModel: ObservableObject {
             $0.topUp = nil // The helper keeps its own.
         }
         persistAndSyncSettings()
-    }
-
-    /// True while plugged in and expected to hold/charge, yet battery is draining under load.
-    var isSlowCharger: Bool {
-        guard snapshot.externalConnected, snapshot.powerW < -1.5 else { return false }
-        if usesNativeLimit { return nativePhase != .drainingToLimit }
-        guard let phase = decision?.phase else { return false }
-        switch phase {
-        case .discharging, .calibrating, .paused: return false
-        case .holdingAtLimit: return !isDrainingToLimit
-        default: return true
-        }
     }
 
     var isCalibrationSnoozed: Bool {
@@ -495,10 +497,8 @@ final class AppViewModel: ObservableObject {
         case .pauseCharging: pauseCharging()
         case .discharge(let percent): discharge(to: percent)
         case .calibrate: if decision?.calibrationStage ?? .idle == .idle { toggleCalibration() }
-        case .lowPower(let on):
-            setPowerMode(on ? .lowPower : .automatic)
-        case .highPower(let on):
-            setPowerMode(on ? .highPower : .automatic)
+        case .lowPower(let on): switchPowerMode(.lowPower, on)
+        case .highPower(let on): switchPowerMode(.highPower, on)
         case .powerMode(let level):
             setPowerMode(level)
         case .sailing(let on):
@@ -509,6 +509,12 @@ final class AppViewModel: ObservableObject {
         case .keepAwake(let hours): startAwakeSession(hours: hours)
         case .allowSleep: stopAwakeSession()
         }
+    }
+
+    private func switchPowerMode(_ level: PowerModeLevel, _ on: Bool) {
+        // Turning one mode off must not end the other. Read now, because the shown mode can be a minute old.
+        if !on, let mode = PowerModeState.current(), ![mode.battery, mode.adapter].contains(level.rawValue) { return }
+        setPowerMode(on ? level : .automatic)
     }
 
     func setPowerMode(_ level: PowerModeLevel) {
@@ -548,7 +554,7 @@ final class AppViewModel: ObservableObject {
                 if self.settings.agentAwake.session != nil {
                     self.stopAwakeSession()
                 } else {
-                    self.startAwakeSession(hours: self.settings.agentAwake.sessionHours ?? 2)
+                    self.startAwakeSession(hours: self.settings.agentAwake.sessionHours ?? 1)
                 }
             case .toggleLowPower:
                 let isLow = self.activePowerMode == .lowPower
@@ -604,9 +610,12 @@ final class AppViewModel: ObservableObject {
             var loaded = try decoder.decode(AppSettings.self, from: data)
             loaded.sanitize()
             loaded.extra.helperAdopted = settings.extra.helperAdopted
-            loaded.agentAwake.session = nil
-            loaded.topUp = nil
+            // What is running now stays, or a Top Up would never go back to its limit.
+            loaded.agentAwake.session = settings.agentAwake.session
+            loaded.topUp = settings.topUp
+            loaded.lastCalibrationDate = [loaded.lastCalibrationDate, settings.lastCalibrationDate].compactMap { $0 }.max()
             settings = loaded
+            limitCheckPending = true
             persistAndSyncSettings()
             showStatusNotice("설정을 복원했습니다.")
         } catch {
@@ -855,10 +864,18 @@ final class AppViewModel: ObservableObject {
 
     private func sendHelperCommand(_ command: HelperCommand) {
         guard helperConnected else { return }
+        // Only the newest settings matter, for example while a slider is dragged.
+        if case .applySettings = command, case .applySettings = helperCommands.last { helperCommands.removeLast() }
+        helperCommands.append(command)
+        guard !isSendingHelperCommands else { return }
+        isSendingHelperCommands = true
         let ipcClient = ipc
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let response = try? ipcClient.send(command)
-            await self?.finishHelperCommand(response)
+        Task {
+            while !helperCommands.isEmpty {
+                let next = helperCommands.removeFirst()
+                finishHelperCommand(await Task.detached(priority: .userInitiated) { try? ipcClient.send(next) }.value)
+            }
+            isSendingHelperCommands = false
         }
     }
 

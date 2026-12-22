@@ -55,6 +55,7 @@ public struct PowerRollingAverage: Sendable {
         public let date: Date
         public let systemPowerW: Double
         public let batteryPowerW: Double
+        public let onBattery: Bool
     }
 
     private var points: [Point] = []
@@ -64,7 +65,8 @@ public struct PowerRollingAverage: Sendable {
 
     public mutating func record(_ snapshot: BatterySnapshot, now: Date = Date()) {
         guard let sys = snapshot.systemPowerW else { return }
-        points.append(Point(date: now, systemPowerW: sys, batteryPowerW: snapshot.powerW))
+        points.append(Point(date: now, systemPowerW: sys, batteryPowerW: snapshot.powerW,
+                            onBattery: !snapshot.externalConnected))
         let cutoff = now.addingTimeInterval(-Self.maxWindowSeconds)
         points.removeAll { $0.date < cutoff || $0.date > now }
     }
@@ -90,9 +92,14 @@ public struct PowerRollingAverage: Sendable {
         guard !snapshot.externalConnected, snapshot.percentage > 0, snapshot.maxCapacityMAh > 0, snapshot.voltageV > 0 else {
             return nil
         }
-        guard let avgBat = averageBatteryPowerW(minutes: minutes, now: now), avgBat < -0.5 else { return nil }
+        // Readings from before the charger was removed say nothing about how fast the battery drains.
+        let cutoff = now.addingTimeInterval(-Double(minutes) * 60)
+        let drain = points.reversed().prefix { $0.onBattery }.filter { $0.date >= cutoff && $0.date <= now }
+        guard !drain.isEmpty else { return nil }
+        let average = drain.reduce(0.0) { $0 - $1.batteryPowerW } / Double(drain.count)
+        guard average > 0.5 else { return nil }
         let remainingWh = (Double(snapshot.percentage) / 100.0) * (Double(snapshot.maxCapacityMAh) / 1000.0) * snapshot.voltageV
-        let mins = Int((remainingWh / abs(avgBat) * 60.0).rounded())
+        let mins = Int((remainingWh / average * 60.0).rounded())
         return (1..<6000).contains(mins) ? mins : nil
     }
 }
