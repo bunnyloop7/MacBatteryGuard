@@ -167,6 +167,12 @@ private struct PopoverContentView: View {
                 .font(.caption2)
                 .foregroundStyle(.red)
         }
+
+        if let notice = vm.limitNotice {
+            Label(notice, systemImage: "arrow.uturn.backward.circle")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: - macOS Charge Limit
@@ -203,7 +209,7 @@ private struct PopoverContentView: View {
 
             Text(vm.settings.topUp.map {
                 "100% 충전 후 충전기를 빼거나 앱을 종료하면 \($0.restoreLimit)% 제한으로 돌아갑니다."
-            } ?? "macOS가 제한을 유지하므로 앱을 종료해도 적용됩니다. 잔량이 제한보다 높으면 충전기를 꽂아도 제한까지 배터리를 씁니다.")
+            } ?? "macOS가 제한을 유지하므로 앱을 종료해도 적용됩니다. 다른 곳에서 제한을 바꾸면 앱을 켤 때와 맥이 깨어날 때 고른 값으로 되돌립니다. 잔량이 제한보다 높으면 충전기를 꽂아도 제한까지 배터리를 씁니다.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

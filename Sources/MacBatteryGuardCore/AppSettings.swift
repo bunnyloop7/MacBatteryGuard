@@ -62,6 +62,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var agentAwake: AgentAwakeSettings
     /// Top Up in progress on Macs that use the macOS charge limit.
     public var topUp: TopUpSession?
+    /// The macOS charge limit the user chose, put back if something else changed it.
+    public var preferredLimit: Int?
 
     /// Scientific battery-longevity optimal preset:
     /// - 70%~80% sailing window eliminates high-voltage (>80%) stress & micro-cycles

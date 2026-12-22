@@ -12,6 +12,20 @@ public struct NativeLimitState: Sendable, Equatable {
     }
 
     public var effectiveLimit: Int { isEnforced ? target : 100 }
+
+    public enum Check: Sendable, Equatable {
+        case keep
+        /// No choice is saved yet: take over the limit that is already set.
+        case adopt(Int)
+        /// Something replaced the user's choice.
+        case restore(Int)
+    }
+
+    /// Compares the current limit with the user's choice, when the app starts and when the Mac wakes.
+    public func check(preferred: Int?) -> Check {
+        guard let preferred else { return isEnforced ? .adopt(target) : .keep }
+        return effectiveLimit == preferred ? .keep : .restore(preferred)
+    }
 }
 
 public enum NativeChargeLimitError: Error, LocalizedError, Sendable {

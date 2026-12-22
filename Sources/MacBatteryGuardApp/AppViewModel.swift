@@ -22,11 +22,14 @@ final class AppViewModel: ObservableObject {
     let usesNativeLimit: Bool
     @Published private(set) var nativeLimit: NativeLimitState?
     @Published private(set) var isApplyingLimit: Bool = false
+    @Published private(set) var limitNotice: String?
     private let nativeClient = NativeChargeLimitClient()
     private let nativeLimitOptions: [Int]
     /// Changes around every write, so a refresh that started before it is not mistaken for the result.
     private var nativeEpoch = 0
     private var lastNativeWrite: (limit: Int, date: Date)?
+    /// Set at launch and on wake, cleared once the limit was compared with the user's choice.
+    private var limitCheckPending = true
 
     private let settingsStore = SettingsStore()
     private let smc = SMCClient()
@@ -55,6 +58,11 @@ final class AppViewModel: ObservableObject {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.prepareForTermination() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkLimitAfterWake() }
         }
         refresh()
         startPolling()
@@ -227,6 +235,13 @@ final class AppViewModel: ObservableObject {
         writeNativeLimit(percent, topUp: nil)
     }
 
+    private func checkLimitAfterWake() {
+        guard usesNativeLimit else { return }
+        limitCheckPending = true
+        nativeEpoch += 1 // Ignore a refresh that read the limit before the Mac slept.
+        refresh()
+    }
+
     private func refreshNative() {
         let epoch = nativeEpoch
         let client = nativeClient
@@ -283,9 +298,22 @@ final class AppViewModel: ObservableObject {
                 saveTopUp(nil)
             }
         }
+
+        // Waits while another battery app runs, then checks once. It never fights over the limit.
+        guard limitCheckPending, conflicts.isEmpty, !isApplyingLimit else { return }
+        limitCheckPending = false
+        guard settings.topUp == nil else { return }
+        switch limit.check(preferred: settings.preferredLimit) {
+        case .keep:
+            break
+        case .adopt(let current):
+            saveSettings { $0.preferredLimit = current }
+        case .restore(let preferred):
+            writeNativeLimit(preferred, topUp: nil, replacing: limit.effectiveLimit)
+        }
     }
 
-    private func writeNativeLimit(_ percent: Int, topUp: TopUpSession?) {
+    private func writeNativeLimit(_ percent: Int, topUp: TopUpSession?, replacing changed: Int? = nil) {
         guard !isApplyingLimit else { return }
         guard conflicts.isEmpty else {
             lastError = "\(conflicts.joined(separator: ", "))이(가) 실행 중이라 충전 제한을 바꾸지 않았습니다."
@@ -294,6 +322,7 @@ final class AppViewModel: ObservableObject {
         isApplyingLimit = true
         nativeEpoch += 1
         lastError = nil
+        limitNotice = nil
         let previousTopUp = settings.topUp
         // Saved before the write, so a crash in between cannot lose the limit to go back to.
         if topUp != nil { saveTopUp(topUp) }
@@ -305,12 +334,15 @@ final class AppViewModel: ObservableObject {
                 try client.setLimit(percent)
                 return try? client.readState()
             }
-            await self?.finishNativeWrite(percent, result: result, topUp: topUp, previousTopUp: previousTopUp)
+            await self?.finishNativeWrite(
+                percent, result: result, topUp: topUp, previousTopUp: previousTopUp, replacing: changed
+            )
         }
     }
 
     private func finishNativeWrite(
-        _ percent: Int, result: Result<NativeLimitState?, Error>, topUp: TopUpSession?, previousTopUp: TopUpSession?
+        _ percent: Int, result: Result<NativeLimitState?, Error>,
+        topUp: TopUpSession?, previousTopUp: TopUpSession?, replacing changed: Int?
     ) {
         isApplyingLimit = false
         nativeEpoch += 1
@@ -318,7 +350,14 @@ final class AppViewModel: ObservableObject {
         case .success(let state):
             nativeLimit = state
             lastNativeWrite = (percent, Date())
-            saveTopUp(topUp)
+            saveSettings {
+                $0.topUp = topUp
+                if topUp == nil { $0.preferredLimit = percent }
+            }
+            if let changed {
+                let time = Date().formatted(date: .omitted, time: .shortened)
+                limitNotice = "\(time) 제한이 \(changed)%로 바뀌어 있어 고른 \(percent)%로 되돌렸습니다."
+            }
         case .failure(let error):
             lastError = "충전 제한을 바꾸지 못했습니다: \(error.localizedDescription)"
             saveTopUp(previousTopUp)
@@ -326,9 +365,15 @@ final class AppViewModel: ObservableObject {
     }
 
     private func saveTopUp(_ session: TopUpSession?) {
-        guard settings.topUp != session else { return }
-        settings.topUp = session
-        try? settingsStore.save(settings)
+        saveSettings { $0.topUp = session }
+    }
+
+    private func saveSettings(_ change: (inout AppSettings) -> Void) {
+        var updated = settings
+        change(&updated)
+        guard updated != settings else { return }
+        settings = updated
+        try? settingsStore.save(updated)
     }
 
     private func sendHelperCommand(_ command: HelperCommand) {

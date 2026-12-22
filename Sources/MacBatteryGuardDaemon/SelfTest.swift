@@ -182,12 +182,25 @@ enum SelfTestRunner {
         let oldFile = try? coder.encode(AppSettings())
         var withTopUp = AppSettings()
         withTopUp.topUp = fullTopUp
+        withTopUp.preferredLimit = 80
         let decodedOld = oldFile.flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
         let decodedNew = (try? coder.encode(withTopUp)).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
         check(
-            oldFile.map { !String(decoding: $0, as: UTF8.self).contains("topUp") } == true
+            oldFile.map { String(decoding: $0, as: UTF8.self) }
+                .map { !$0.contains("topUp") && !$0.contains("preferredLimit") } == true
                 && decodedOld == AppSettings() && decodedNew == withTopUp,
-            "Settings without a Top Up entry load, and a saved Top Up survives a restart"
+            "Older settings files load, and a saved Top Up and limit choice survive a restart"
+        )
+
+        check(
+            limit80.check(preferred: 80) == .keep
+                && NativeLimitState(target: 85, isEnforced: true).check(preferred: 80) == .restore(80)
+                && noLimit.check(preferred: 80) == .restore(80)
+                && noLimit.check(preferred: 100) == .keep
+                && limit80.check(preferred: 100) == .restore(100)
+                && limit80.check(preferred: nil) == .adopt(80)
+                && noLimit.check(preferred: nil) == .keep,
+            "macOS limit: a changed limit goes back to the user's choice, and an unset choice changes nothing"
         )
 
         // 11. Process matching for other battery apps and watched CLIs
