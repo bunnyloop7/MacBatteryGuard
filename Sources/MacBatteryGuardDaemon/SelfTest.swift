@@ -252,8 +252,349 @@ enum SelfTestRunner {
             "Sleep prevention settings from earlier versions still load"
         )
 
+        // 14. Everything the helper does through the macOS charge limit
+        checkMacOSLimitPolicy(check)
+
+        // 15. Newer settings, alerts, schedules, links, history and energy figures
+        checkExtras(check)
+
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
+    }
+
+    /// Plays the policy against a battery that behaves like macOS does: it charges to the limit, and above the
+    /// limit it runs the Mac from the battery although the charger is attached.
+    private struct SimulatedMac {
+        var percentage: Int
+        var plugged = true
+        var temperature = 30.0
+        var limit = NativeLimitState(target: 80, isEnforced: true)
+        var refusesLow = false
+        var engine = BatteryPolicyEngine()
+        var keeper = ChargeLimitKeeper()
+        var writes: [Int] = []
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        private var wasCharging = false
+
+        init(percentage: Int) { self.percentage = percentage }
+
+        static let caps = SMCCapabilities(
+            chargeBackend: .unsupported, adapterBackend: .tahoeCHIE, supportsMagSafeLED: true, probedKeys: []
+        ).usingMacOSLimit()
+
+        /// One helper round, then one percent of charging or use.
+        @discardableResult
+        mutating func round(_ settings: AppSettings, moves: Bool = true) -> PolicyDecision {
+            let snapshot = SelfTestRunner.makeSnapshot(
+                pct: percentage, charging: wasCharging, ac: plugged, full: percentage >= 100, tempC: temperature
+            )
+            let decision = engine.evaluate(snapshot: snapshot, settings: settings, capabilities: Self.caps, now: clock)
+            let wanted = engine.macOSLimit(for: decision, percentage: percentage, settings: settings)
+            if let wanted, let write = keeper.next(desired: wanted, current: limit, now: clock) {
+                writes.append(write)
+                if !(refusesLow && write < 80) {
+                    limit = NativeLimitState(target: write, isEnforced: write < 100)
+                }
+            }
+            clock += 5
+            if moves {
+                wasCharging = plugged && percentage < limit.effectiveLimit
+                if wasCharging { percentage += 1 } else if !plugged || percentage > limit.effectiveLimit { percentage -= 1 }
+            }
+            return decision
+        }
+    }
+
+    private static func checkMacOSLimitPolicy(_ check: (Bool, String, String) -> Void) {
+        var low = AppSettings(mode: .manual)
+        low.manualUpperLimit = 60
+        low.manualSailingLower = 50
+
+        // Charging to a limit below 80%, then Sailing
+        var mac = SimulatedMac(percentage: 40)
+        for _ in 0..<40 { mac.round(low) }
+        let reached = mac.percentage
+        mac.plugged = false
+        for _ in 0..<5 { mac.round(low) }
+        mac.plugged = true
+        for _ in 0..<10 { mac.round(low) }
+        let rested = mac.percentage
+        mac.plugged = false
+        for _ in 0..<6 { mac.round(low) }
+        let floor = mac.percentage
+        mac.plugged = true
+        for _ in 0..<30 { mac.round(low) }
+        check(
+            reached == 60 && rested == 55 && floor == 49 && mac.percentage == 60,
+            "Helper: charges to 60%, does not refill at 55%, refills from the lower bound",
+            "\(reached) \(rested) \(floor) \(mac.percentage)"
+        )
+
+        // Above the limit: down to it by default, or left alone
+        mac = SimulatedMac(percentage: 90)
+        for _ in 0..<50 { mac.round(low) }
+        let lowered = mac.percentage
+        var gentle = low
+        gentle.extra.drainsToLimit = false
+        mac = SimulatedMac(percentage: 90)
+        for _ in 0..<20 { mac.round(gentle) }
+        let left = mac.percentage
+        mac.plugged = false
+        for _ in 0..<20 { mac.round(gentle) }
+        mac.plugged = true
+        for _ in 0..<20 { mac.round(gentle) }
+        check(
+            lowered == 60 && left == 90 && mac.percentage == 70,
+            "Helper: drains to the limit, or never drains and never charges above it", "\(lowered) \(left) \(mac.percentage)"
+        )
+
+        // Heat
+        mac = SimulatedMac(percentage: 50)
+        mac.round(low)
+        mac.temperature = 37
+        for _ in 0..<10 { mac.round(low) }
+        let paused = mac.percentage
+        mac.temperature = 32
+        for _ in 0..<20 { mac.round(low) }
+        check(
+            paused <= 52 && mac.percentage == 60, "Helper: heat stops charging where it is, and cooling resumes it",
+            "\(paused) \(mac.percentage)"
+        )
+
+        // Pause, discharge and resume
+        mac = SimulatedMac(percentage: 50)
+        mac.engine.hold(at: 50)
+        for _ in 0..<10 { mac.round(low) }
+        let held = mac.percentage
+        mac.engine.hold(at: 45)
+        for _ in 0..<20 { mac.round(low) }
+        let drained = mac.percentage
+        mac.engine.resumeNormalCharging()
+        for _ in 0..<30 { mac.round(low) }
+        check(
+            held == 50 && drained == 45 && mac.percentage == 60, "Helper: pause holds, discharge stops at its level, resume charges",
+            "\(held) \(drained) \(mac.percentage)"
+        )
+
+        // Top Up
+        mac = SimulatedMac(percentage: 60)
+        mac.engine.startTopUp()
+        for _ in 0..<50 { mac.round(low) }
+        let full = mac.percentage
+        mac.plugged = false
+        for _ in 0..<3 { mac.round(low) }
+        mac.plugged = true
+        for _ in 0..<60 { mac.round(low) }
+        check(
+            full == 100 && mac.percentage == 60, "Helper: Top Up fills the battery and ends after unplugging",
+            "\(full) \(mac.percentage)"
+        )
+
+        // Calibration, with the charger pulled for a while in the middle
+        mac = SimulatedMac(percentage: 60)
+        mac.engine.startCalibration()
+        var seen: [CalibrationStage] = []
+        var lowest = 100
+        for step in 0..<400 {
+            mac.plugged = !(60..<70).contains(step)
+            let decision = mac.round(low)
+            lowest = min(lowest, mac.percentage)
+            if seen.last != decision.calibrationStage { seen.append(decision.calibrationStage) }
+        }
+        check(
+            seen == [.chargingTo100, .dischargingTo15, .rechargingTo100, .dischargingToTarget, .idle]
+                && (14...15).contains(lowest) && mac.percentage == 60
+                && mac.engine.lastCalibrationCompletedDate != nil,
+            "Helper: calibration goes full, 15%, full and back to the limit, even if unplugged on the way",
+            "\(seen) \(lowest) \(mac.percentage)"
+        )
+
+        // Writes stay rare, and a refusal ends in a protected battery
+        mac = SimulatedMac(percentage: 60)
+        for _ in 0..<200 { mac.round(low) }
+        let quiet = mac.writes
+        mac = SimulatedMac(percentage: 60)
+        mac.refusesLow = true
+        mac.limit = NativeLimitState(target: 80, isEnforced: false)
+        for _ in 0..<20 { mac.round(low, moves: false) }
+        check(
+            quiet == [60] && mac.limit == NativeLimitState(target: 80, isEnforced: true)
+                && !mac.keeper.acceptsLowLimits && mac.writes.count <= 4,
+            "Helper: writes the limit once, and falls back to 80% when macOS refuses less",
+            "\(quiet) \(mac.limit) \(mac.writes)"
+        )
+
+        // Another program that keeps changing the limit
+        var keeper = ChargeLimitKeeper()
+        var contested = 0
+        let start = Date()
+        for second in stride(from: 0, to: 600, by: 5) {
+            let now = start.addingTimeInterval(Double(second))
+            if keeper.next(desired: 80, current: NativeLimitState(target: 95, isEnforced: true), now: now) != nil {
+                contested += 1
+            }
+        }
+        check(
+            contested <= 14 && keeper.isContested, "Helper: does not fight another program over the limit", "\(contested)"
+        )
+
+        // Cutting the adapter looks like unplugging on macOS 26 and earlier
+        let legacy = SMCCapabilities(
+            chargeBackend: .tahoeCHTE, adapterBackend: .tahoeCHIE, supportsMagSafeLED: true, probedKeys: []
+        )
+        var cutter = BatteryPolicyEngine()
+        cutter.startCalibration()
+        let actions = [(100, true), (99, false), (50, false), (15, false), (15, true)].map { pct, ac in
+            cutter.evaluate(
+                snapshot: makeSnapshot(pct: pct, charging: false, ac: ac, full: pct == 100),
+                settings: AppSettings(), capabilities: legacy
+            ).action
+        }
+        check(
+            actions == [.forceDischarge, .forceDischarge, .forceDischarge, .allowCharging, .allowCharging],
+            "Calibration keeps discharging while the adapter is cut, then gives the adapter back", "\(actions)"
+        )
+        var draining = AppSettings()
+        draining.extra.drainsToLimit = true
+        var drainer = BatteryPolicyEngine()
+        let drain = [(82, true), (81, false), (80, false), (80, true)].map { pct, ac in
+            drainer.evaluate(
+                snapshot: makeSnapshot(pct: pct, charging: false, ac: ac), settings: draining, capabilities: legacy
+            ).action
+        }
+        check(
+            drain == [.forceDischarge, .forceDischarge, .inhibitCharging, .inhibitCharging],
+            "Automatic discharge cuts the adapter above the limit and gives it back at the limit", "\(drain)"
+        )
+    }
+
+    private static func checkExtras(_ check: (Bool, String, String) -> Void) {
+        // Settings
+        var settings = AppSettings()
+        settings.extra.schedule = [ScheduleRule(action: .setLimit(85), hour: 7, minute: 30, weekdays: [2, 3])]
+        settings.extra.alerts = [.hot]
+        settings.extra.lowPower = .belowLevel
+        let coded = (try? JSONEncoder().encode(settings)).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
+        let strange = #"{"menuBarStyle":"hologram","lowPowerLevel":400,"menuBarShowsPower":true}"#
+        let tolerant = try? JSONDecoder().decode(ExtraSettings.self, from: Data(strange.utf8))
+        check(
+            coded == settings && tolerant?.menuBarStyle == .iconAndPercent && tolerant?.lowPowerLevel == 90
+                && tolerant?.menuBarShowsPower == true,
+            "Newer settings survive a restart, and unknown values fall back to defaults", ""
+        )
+
+        // Alerts
+        var tracker = AlertTracker()
+        func alerts(_ pct: Int, ac: Bool = true, tempC: Double = 30) -> [AlertKind] {
+            tracker.update(snapshot: makeSnapshot(pct: pct, ac: ac, tempC: tempC), limit: 80)
+        }
+        let fired = [
+            alerts(80), alerts(79), alerts(80), alerts(70), alerts(80), alerts(80, tempC: 41), alerts(80, tempC: 39),
+            alerts(80, tempC: 40), alerts(21, ac: false), alerts(20, ac: false), alerts(19, ac: false)
+        ]
+        check(
+            fired == [[], [], [], [], [.limitReached], [.hot], [], [], [], [.lowBattery], []],
+            "Alerts fire once, and not for what was already true at launch", "\(fired)"
+        )
+
+        // Schedule, in a fixed time zone. 2027-01-04 is a Monday.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        func at(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2027, month: 1, day: day, hour: hour, minute: minute))!
+        }
+        let weekday = ScheduleRule(action: .topUp, hour: 7, minute: 30, weekdays: [2, 3, 4, 5, 6])
+        let once = ScheduleRule(action: .topUp, hour: 7, minute: 30, weekdays: [])
+        var off = weekday
+        off.isOn = false
+        check(
+            weekday.nextRun(after: at(8, 8, 0), calendar: calendar) == at(11, 7, 30)
+                && once.nextRun(after: at(8, 8, 0), calendar: calendar) == at(9, 7, 30)
+                && off.nextRun(after: at(8, 8, 0), calendar: calendar) == nil
+                && weekday.isDue(since: at(4, 7, 29), now: at(4, 7, 30), calendar: calendar)
+                && !weekday.isDue(since: at(4, 7, 30), now: at(4, 7, 31), calendar: calendar)
+                && weekday.isDue(since: at(4, 1, 0), now: at(4, 7, 55), calendar: calendar)
+                && !weekday.isDue(since: at(4, 1, 0), now: at(4, 8, 5), calendar: calendar)
+                && !weekday.isDue(since: at(3, 7, 0), now: at(3, 8, 0), calendar: calendar),
+            "Schedules run on their days, up to half an hour late, and only once", ""
+        )
+
+        // Links
+        func action(_ text: String) -> AutomationAction? {
+            URL(string: "macbatteryguard://" + text).flatMap { AutomationAction(url: $0) }
+        }
+        let good: [(String, AutomationAction)] = [
+            ("limit/85", .setLimit(85)), ("topup", .topUp), ("normal", .normalCharging), ("pause", .pauseCharging),
+            ("discharge/60", .discharge(60)), ("calibrate", .calibrate), ("lowpower/on", .lowPower(true)),
+            ("lowpower/off", .lowPower(false)), ("awake", .keepAwake(hours: nil)), ("awake/3", .keepAwake(hours: 3)),
+            ("awake/off", .allowSleep)
+        ]
+        let bad = ["limit", "limit/49", "limit/101", "limit/8x", "limit/85/1", "awake/0", "awake/13", "discharge/5", "lowpower", "format"]
+        check(
+            good.allSatisfy { action($0.0) == $0.1 } && bad.allSatisfy { action($0) == nil }
+                && AutomationAction(url: URL(string: "https://limit/85")!) == nil,
+            "Links: known actions are read, anything else is refused", ""
+        )
+
+        // History
+        var history = BatteryHistory()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        for minute in stride(from: 0, to: 9 * 24 * 60, by: 1) {
+            _ = history.record(makeSnapshot(pct: minute == 500 ? 100 : 80), now: start.addingTimeInterval(Double(minute) * 60))
+        }
+        let end = start.addingTimeInterval(9 * 86_400)
+        check(
+            (2015...2017).contains(history.samples.count) && history.lastFullCharge == start.addingTimeInterval(30_000)
+                && (287...289).contains(history.recent(hours: 24, now: end).count),
+            "History keeps a week in five-minute steps and remembers the last full charge",
+            "\(history.samples.count) \(history.recent(hours: 24, now: end).count)"
+        )
+
+        // Energy
+        let output = "PID POWER\n10 0.0\n\nProcesses: 3\nPID    POWER\n10     20.5\n11     4.5 \n12     30.0\n99     8.0\n13     0.0\n"
+        let energy = EnergyUse.summarize(output, processes: [
+            RunningProcess(pid: 10, path: "/Applications/A.app/Contents/MacOS/A"),
+            RunningProcess(pid: 11, path: "/Applications/A.app/Contents/Frameworks/H.app/Contents/MacOS/H"),
+            RunningProcess(pid: 12, path: "/usr/sbin/tool"), RunningProcess(pid: 13, path: "/usr/sbin/idle")
+        ])
+        check(
+            energy.map(\.name) == ["tool", "A"] && energy.map(\.impact) == [30, 25],
+            "Energy use adds an app's helpers to the app and skips idle programs", "\(energy)"
+        )
+
+        // Low Power Mode
+        let custom = "Battery Power:\n Sleep On Power Button 1\n powermode            1\nAC Power:\n powermode            2\n"
+        let state = PowerModeState(custom)
+        var extra = ExtraSettings()
+        func changes(_ rule: LowPowerRule, _ percentage: Int = 50) -> [[String]] {
+            extra.lowPower = rule
+            return state?.changes(for: extra, percentage: percentage) ?? [["unreadable"]]
+        }
+        check(
+            state == PowerModeState(battery: 1, adapter: 2) && changes(.unmanaged).isEmpty && changes(.onBattery).isEmpty
+                && changes(.always) == [["-c", "lowpowermode", "1"]]
+                && changes(.onAdapter) == [["-b", "lowpowermode", "0"], ["-c", "lowpowermode", "1"]]
+                && changes(.belowLevel) == [["-b", "lowpowermode", "0"]] && changes(.belowLevel, 30).isEmpty,
+            "Low Power Mode changes only what a rule needs", ""
+        )
+
+        // Readings
+        let charging = BatterySnapshot(
+            percentage: 60, isCharging: true, externalConnected: true, fullyCharged: false, temperatureC: 30,
+            voltageV: 12, amperageA: 3, powerW: 36, adapterWatts: 70, cycleCount: 1, healthPercent: 100,
+            designCapacityMAh: 6000, maxCapacityMAh: 6000, adapterPowerW: 50, minutesToFull: 90
+        )
+        check(
+            charging.systemPowerW == 14 && charging.minutesToReach(80) == 24 && charging.minutesToReach(100) == 90
+                && charging.minutesToReach(60) == nil
+                && NativeChargePhase(snapshot: charging, limit: 50) == .chargingPastLimit
+                && ConflictDetector.detectRunningConflicts(in: [
+                    "/Applications/Battery Toolkit.app/Contents/MacOS/Battery Toolkit",
+                    "/Applications/battery.app/Contents/MacOS/battery", "/usr/bin/battery"
+                ]) == ["Battery Toolkit", "battery"],
+            "Power flow, time to the limit, macOS charging past the limit and more battery apps are recognized",
+            "\(String(describing: charging.systemPowerW)) \(String(describing: charging.minutesToReach(80)))"
+        )
     }
 
     /// Runs the detector on made-up records in a temporary home folder.

@@ -1,6 +1,13 @@
 import Foundation
 import IOKit
 
+public struct AdapterInfo: Codable, Sendable, Equatable {
+    public let name: String
+    public let volts: Double
+    public let amps: Double
+    public let firmware: String?
+}
+
 public struct BatterySnapshot: Codable, Sendable, Equatable {
     public let percentage: Int
     public let isCharging: Bool
@@ -16,6 +23,13 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
     public let designCapacityMAh: Int
     public let maxCapacityMAh: Int
     public let timestamp: Date
+    /// Power coming in from the charger right now, not its rating.
+    public let adapterPowerW: Double?
+    /// Charge as the battery itself counts it, before macOS rounds and adjusts it.
+    public let hardwarePercentage: Double?
+    public let minutesToEmpty: Int?
+    public let minutesToFull: Int?
+    public let adapter: AdapterInfo?
 
     public init(
         percentage: Int,
@@ -31,7 +45,12 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         healthPercent: Double,
         designCapacityMAh: Int,
         maxCapacityMAh: Int,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        adapterPowerW: Double? = nil,
+        hardwarePercentage: Double? = nil,
+        minutesToEmpty: Int? = nil,
+        minutesToFull: Int? = nil,
+        adapter: AdapterInfo? = nil
     ) {
         self.percentage = percentage
         self.isCharging = isCharging
@@ -47,6 +66,25 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         self.designCapacityMAh = designCapacityMAh
         self.maxCapacityMAh = maxCapacityMAh
         self.timestamp = timestamp
+        self.adapterPowerW = adapterPowerW
+        self.hardwarePercentage = hardwarePercentage
+        self.minutesToEmpty = minutesToEmpty
+        self.minutesToFull = minutesToFull
+        self.adapter = adapter
+    }
+
+    /// What the Mac itself uses: the charger's power minus what goes into the battery, or plus what it gives.
+    public var systemPowerW: Double? {
+        guard externalConnected else { return max(0, -powerW) }
+        return adapterPowerW.map { max(0, $0 - powerW) }
+    }
+
+    /// Minutes until charging stops at `limit`. macOS only knows the time to a full battery.
+    public func minutesToReach(_ limit: Int) -> Int? {
+        guard isCharging, percentage < limit, maxCapacityMAh > 0, amperageA > 0 else { return nil }
+        if limit >= 100, let minutesToFull { return minutesToFull }
+        let missing = Double(limit - percentage) / 100 * Double(maxCapacityMAh)
+        return Int((missing / (amperageA * 1000) * 60).rounded(.up))
     }
 }
 
@@ -133,6 +171,25 @@ public struct BatteryTelemetryReader: Sendable {
             healthPercent = Double(dict["MaxCapacity"] as? Int ?? 100)
         }
 
+        // macOS reports 65535 while it has no estimate.
+        func minutes(_ key: String) -> Int? { (dict[key] as? Int).flatMap { (1..<6000).contains($0) ? $0 : nil } }
+        let rawCurrent = batteryData?["AppleRawCurrentCapacity"] as? Int ?? dict["AppleRawCurrentCapacity"] as? Int
+        let rawMax = batteryData?["AppleRawMaxCapacity"] as? Int ?? dict["AppleRawMaxCapacity"] as? Int
+        var hardwarePercentage: Double?
+        if let rawCurrent, let rawMax, rawMax > 0 {
+            hardwarePercentage = (min(100, Double(rawCurrent) / Double(rawMax) * 100) * 10).rounded() / 10
+        }
+        var adapter: AdapterInfo?
+        if externalConnected, let adapterDetails {
+            let name = adapterDetails["Name"] as? String ?? adapterDetails["Description"] as? String ?? ""
+            adapter = AdapterInfo(
+                name: name.trimmingCharacters(in: .whitespaces),
+                volts: Double(adapterDetails["AdapterVoltage"] as? Int ?? 0) / 1000,
+                amps: Double(adapterDetails["Current"] as? Int ?? 0) / 1000,
+                firmware: adapterDetails["FwVersion"] as? String
+            )
+        }
+
         return BatterySnapshot(
             percentage: percentage,
             isCharging: isCharging,
@@ -146,7 +203,14 @@ public struct BatteryTelemetryReader: Sendable {
             cycleCount: cycleCount,
             healthPercent: (healthPercent * 10.0).rounded() / 10.0,
             designCapacityMAh: designCap,
-            maxCapacityMAh: nominalCap
+            maxCapacityMAh: nominalCap,
+            adapterPowerW: externalConnected
+                ? smc?.readFloat("PDTR").map { (max(0, $0) * 10).rounded() / 10 }
+                : nil,
+            hardwarePercentage: hardwarePercentage,
+            minutesToEmpty: externalConnected ? nil : minutes("AvgTimeToEmpty"),
+            minutesToFull: isCharging ? minutes("AvgTimeToFull") : nil,
+            adapter: adapter
         )
     }
 }

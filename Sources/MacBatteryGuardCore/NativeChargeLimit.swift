@@ -158,6 +158,8 @@ public struct TopUpSession: Codable, Sendable, Equatable {
 public enum NativeChargePhase: Sendable, Equatable {
     case onBattery
     case charging
+    /// macOS sometimes charges past the limit by itself, to measure the battery.
+    case chargingPastLimit
     case full
     case holding
     case drainingToLimit
@@ -167,7 +169,8 @@ public enum NativeChargePhase: Sendable, Equatable {
         if !snapshot.externalConnected {
             self = .onBattery
         } else if snapshot.isCharging {
-            self = .charging
+            // One point over is normal while charging settles at the limit.
+            self = snapshot.percentage > limit + 1 ? .chargingPastLimit : .charging
         } else if snapshot.percentage >= 100 || snapshot.fullyCharged {
             self = .full
         } else if snapshot.percentage > limit {

@@ -17,6 +17,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$ROOT_DIR/.build/release/MacBatteryGuard" "$MACOS_DIR/MacBatteryGuard"
 cp "$ROOT_DIR/.build/release/macbatteryguardd" "$MACOS_DIR/macbatteryguardd"
+cp "$ROOT_DIR/scripts/install-helper.sh" "$ROOT_DIR/scripts/uninstall-helper.sh" "$RESOURCES_DIR/"
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -39,6 +40,17 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.bunnyloop7.MacBatteryGuard</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>macbatteryguard</string>
+            </array>
+        </dict>
+    </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -53,4 +65,4 @@ codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
 
 echo "==> Built: $APP_DIR"
 echo "    To install GUI app: cp -R \"$APP_DIR\" /Applications/"
-echo "    To install root helper (macOS 26 or earlier only): sudo bash \"$ROOT_DIR/scripts/install-helper.sh\""
+echo "    To install root helper (limits below 80%, Sailing, calibration...): sudo bash \"$APP_DIR/Contents/Resources/install-helper.sh\""

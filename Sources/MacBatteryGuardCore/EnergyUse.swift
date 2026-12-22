@@ -1,0 +1,49 @@
+import Foundation
+
+/// Energy use per app, taken from the system's `top`, which needs no administrator rights.
+public struct EnergyUse: Sendable, Equatable, Identifiable {
+    /// The app's folder, or the program's path when it is not part of an app.
+    public let path: String
+    public let name: String
+    public let impact: Double
+
+    public var id: String { path }
+
+    /// Below this an app does not noticeably shorten battery life.
+    public static let significant = 15.0
+
+    public static func current() -> [EnergyUse] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/top")
+        // The first sample has no power figures yet, so take two.
+        process.arguments = ["-l", "2", "-s", "1", "-n", "60", "-o", "power", "-stats", "pid,power"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return [] }
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return summarize(output, processes: ProcessInspector.runningProcesses())
+    }
+
+    /// Adds the helpers of an app to the app itself.
+    public static func summarize(_ output: String, processes: [RunningProcess]) -> [EnergyUse] {
+        let paths = Dictionary(processes.map { ($0.pid, $0.path) }, uniquingKeysWith: { first, _ in first })
+        var totals: [String: Double] = [:]
+        for line in (output.components(separatedBy: "PID").last ?? "").split(separator: "\n") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2, let pid = pid_t(fields[0]), let power = Double(fields[1]), power > 0,
+                  let path = paths[pid] else { continue }
+            let app = path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" }
+            totals[app ?? path, default: 0] += power
+        }
+        return totals.map { path, power in
+            let file = (path as NSString).lastPathComponent
+            return EnergyUse(
+                path: path, name: file.hasSuffix(".app") ? String(file.dropLast(4)) : file,
+                impact: (power * 10).rounded() / 10
+            )
+        }
+        .sorted { ($0.impact, $1.path) > ($1.impact, $0.path) }
+    }
+}

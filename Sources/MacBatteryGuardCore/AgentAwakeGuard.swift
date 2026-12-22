@@ -20,8 +20,12 @@ public enum ConflictDetector {
         "AlDente",
         "BatFi",
         "batt",
-        "Battery-Toolkit"
+        "Battery Toolkit",
+        "Battery-Toolkit",
+        "Sapphire"
     ]
+    /// Found by their app folder only, because their process names are ordinary words.
+    private static let knownConflictApps = ["battery"]
 
     /// Detects other battery-charge-limiting apps or daemons that could conflict on SMC keys.
     public static func detectRunningConflicts(
@@ -38,6 +42,9 @@ public enum ConflictDetector {
             }
             for target in targets where base == target.base || parts.contains(target.app) {
                 found.insert(target.name)
+            }
+            for name in knownConflictApps where parts.contains("\(name).app") {
+                found.insert(name)
             }
         }
         return found.sorted()

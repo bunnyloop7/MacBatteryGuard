@@ -16,17 +16,22 @@ final class AppViewModel: ObservableObject {
     @Published var conflicts: [String] = []
     @Published var helperConnected: Bool = false
     @Published var helperRunningAsRoot: Bool = false
+    /// An installed helper from another version of the app, which must be installed again.
+    @Published private(set) var helperOutdated = false
+    @Published private(set) var acceptsLowLimits = true
+    @Published private(set) var history: BatteryHistory
     @Published var lastError: String?
-    @Published var copiedInstallCommand: Bool = false
     @Published var launchAtLogin: Bool = false
 
-    /// True when macOS itself owns the charge limit (macOS 27+): no helper daemon, no SMC writes.
-    let usesNativeLimit: Bool
+    /// macOS 27+ keeps a charge limit itself, which the app can change without the helper.
+    let supportsNativeLimit: Bool
+    /// True while the app sets that limit itself. An installed helper takes over with more control.
+    var usesNativeLimit: Bool { supportsNativeLimit && capabilities?.chargeBackend != .macOSLimit }
     @Published private(set) var nativeLimit: NativeLimitState?
     @Published private(set) var isApplyingLimit: Bool = false
     @Published private(set) var limitNotice: String?
     private let nativeClient = NativeChargeLimitClient()
-    private let nativeLimitOptions: [Int]
+    let nativeLimitOptions: [Int]
     /// Changes around every write, so a refresh that started before it is not mistaken for the result.
     private var nativeEpoch = 0
     private var lastNativeWrite: (limit: Int, date: Date)?
@@ -43,6 +48,13 @@ final class AppViewModel: ObservableObject {
     private var sessionNotice: String?
     private var previewEngine = BatteryPolicyEngine()
     private var timer: Timer?
+    private let localCapabilities: SMCCapabilities?
+    private let historyURL: URL
+    private var alertTracker = AlertTracker()
+    private let notifier = Notifier()
+    private let systemHooks = SystemHooks()
+    private var lastScheduleCheck = Date()
+    private var helperError: String?
 
     init() {
         self.telemetry = BatteryTelemetryReader(smc: smc)
@@ -56,8 +68,12 @@ final class AppViewModel: ObservableObject {
         )
         let caps = try? smc.probeCapabilities()
         self.capabilities = caps
-        self.usesNativeLimit = nativeClient.isSupported && (caps?.chargeBackend ?? .unsupported) == .unsupported
-        self.nativeLimitOptions = usesNativeLimit ? nativeClient.availableLimits() : []
+        self.localCapabilities = caps
+        let native = nativeClient.isSupported && (caps?.chargeBackend ?? .unsupported) == .unsupported
+        self.supportsNativeLimit = native
+        self.nativeLimitOptions = native ? nativeClient.availableLimits() : []
+        self.historyURL = settingsStore.fileURL.deletingLastPathComponent().appendingPathComponent("history.json")
+        self.history = BatteryHistory.load(from: historyURL)
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -69,6 +85,12 @@ final class AppViewModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkLimitAfterWake() }
         }
+        systemHooks.start { [weak self] in
+            guard let self else { return (false, false) }
+            return (self.settings.extra.locksWhenLidCloses && self.awakeStatus.isHoldingLid,
+                    self.settings.extra.mutesWhenDisplaySleeps)
+        }
+        LinkReceiver.shared.onOpen = { [weak self] url in self?.open(url) }
         refresh()
         startPolling()
     }
@@ -82,55 +104,133 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Refresh
+
+    private enum HelperReply: Sendable {
+        case absent
+        case outdated
+        case connected(DaemonStatusPayload)
+    }
+
+    private struct Reading: Sendable {
+        let snapshot: BatterySnapshot?
+        let limit: NativeLimitState?
+        let conflicts: [String]
+        let workingAgents: [String]
+        let helper: HelperReply
+    }
+
     func refresh() {
-        if usesNativeLimit {
-            refreshNative()
-            return
-        }
-        conflicts = ConflictDetector.detectRunningConflicts()
-
-        let ipcClient = ipc
-        let currentSettings = settings
-        let localTelemetry = telemetry
-        let localCaps = capabilities
+        let epoch = nativeEpoch
+        let client = nativeClient
+        let hasNativeLimit = supportsNativeLimit
+        let reader = telemetry
         let monitor = agentMonitor
-
+        let awake = settings.agentAwake
+        let ipcClient = ipc
         Task.detached(priority: .utility) { [weak self] in
-            guard let self else { return }
-            let working = Self.workingAgents(monitor, currentSettings.agentAwake, ProcessInspector.runningProcesses())
-            if let resp = try? ipcClient.send(.status), resp.ok, let status = resp.status {
-                await MainActor.run {
-                    self.helperConnected = true
-                    self.helperRunningAsRoot = status.isRunningAsRoot
-                    self.snapshot = status.snapshot
-                    self.capabilities = status.capabilities
-                    self.decision = status.decision
-                    self.conflicts = status.conflicts
-                    self.lastError = status.lastHardwareError
-                    self.updateAwake(workingAgents: working)
-                }
-            } else {
-                let snap = try? localTelemetry.readSnapshot()
-                await MainActor.run {
-                    self.helperConnected = false
-                    self.helperRunningAsRoot = false
-                    if let snap {
-                        self.snapshot = snap
-                        if let caps = localCaps {
-                            self.decision = self.previewEngine.evaluate(
-                                snapshot: snap,
-                                settings: currentSettings,
-                                capabilities: caps
-                            )
-                        }
-                    }
-                    self.updateAwake(workingAgents: working)
-                }
-            }
+            let processes = ProcessInspector.runningProcesses()
+            let helper = Self.askHelper(ipcClient)
+            var snapshot: BatterySnapshot?
+            if case .connected(let status) = helper { snapshot = status.snapshot }
+            let reading = Reading(
+                snapshot: snapshot ?? (try? reader.readSnapshot()),
+                limit: hasNativeLimit ? try? client.readState() : nil,
+                conflicts: ConflictDetector.detectRunningConflicts(in: processes.map(\.path)),
+                workingAgents: awake.enabled
+                    ? monitor.workingAgents(among: awake.watchedProcesses, processes: processes) : [],
+                helper: helper
+            )
+            await self?.apply(reading, epoch: epoch)
         }
     }
 
+    nonisolated private static func askHelper(_ client: HelperIPCClient) -> HelperReply {
+        guard FileManager.default.fileExists(atPath: client.socketPath) else { return .absent }
+        do {
+            guard let status = try client.send(.status).status,
+                  status.protocolVersion == HelperConstants.protocolVersion else { return .outdated }
+            return .connected(status)
+        } catch HelperIPCError.invalidResponse {
+            return .outdated
+        } catch {
+            return .absent
+        }
+    }
+
+    private func apply(_ reading: Reading, epoch: Int) {
+        // Every assignment below redraws the menu, so publish only what changed.
+        if conflicts != reading.conflicts {
+            if reading.conflicts.isEmpty { lastError = nil }
+            conflicts = reading.conflicts
+        }
+        if let snapshot = reading.snapshot { self.snapshot = snapshot }
+
+        switch reading.helper {
+        case .connected(let status):
+            helperOutdated = false
+            applyHelperStatus(status)
+        case .absent, .outdated:
+            if case .outdated = reading.helper { helperOutdated = true } else { helperOutdated = false }
+            if helperConnected {
+                helperConnected = false
+                helperRunningAsRoot = false
+                decision = nil
+                capabilities = localCapabilities
+                limitCheckPending = true
+            }
+            if !supportsNativeLimit, let caps = capabilities {
+                decision = previewEngine.evaluate(snapshot: snapshot, settings: settings, capabilities: caps)
+            }
+        }
+
+        updateAwake(workingAgents: settings.agentAwake.enabled ? reading.workingAgents : [])
+        if usesNativeLimit { applyNativeLimit(reading.limit, epoch: epoch) }
+
+        if history.record(snapshot) { try? history.save(to: historyURL) }
+        for alert in alertTracker.update(snapshot: snapshot, limit: currentLimit) { notify(alert) }
+        runSchedule()
+    }
+
+    private func applyHelperStatus(_ status: DaemonStatusPayload) {
+        let isNew = !helperConnected
+        helperConnected = true
+        helperRunningAsRoot = status.isRunningAsRoot
+        if capabilities != status.capabilities { capabilities = status.capabilities }
+        if decision != status.decision { decision = status.decision }
+        if acceptsLowLimits != status.acceptsLowLimits { acceptsLowLimits = status.acceptsLowLimits }
+        // Keeps the app's own messages, which the helper knows nothing about.
+        if helperError != status.lastHardwareError {
+            helperError = status.lastHardwareError
+            lastError = status.lastHardwareError
+        }
+        let calibrated = status.settings.lastCalibrationDate
+        if let calibrated, calibrated > settings.lastCalibrationDate ?? .distantPast {
+            saveSettings { $0.lastCalibrationDate = calibrated }
+        }
+        guard isNew else { return }
+        saveSettings {
+            if supportsNativeLimit, !$0.extra.helperAdopted, let chosen = $0.preferredLimit, chosen != 80 {
+                $0.mode = .manual
+                $0.manualUpperLimit = chosen
+            }
+            $0.extra.helperAdopted = true
+            $0.topUp = nil // The helper keeps its own.
+        }
+        persistAndSyncSettings()
+    }
+
+    /// Where charging stops at the moment.
+    var currentLimit: Int {
+        if usesNativeLimit { return nativeLimit?.effectiveLimit ?? 100 }
+        return decision?.topUpActive == true ? 100 : settings.effectivePolicy.upperLimit
+    }
+
     func persistAndSyncSettings() {
+        if supportsNativeLimit, helperConnected {
+            // What the app goes back to when the helper is removed.
+            settings.preferredLimit = max(80, settings.effectivePolicy.upperLimit)
+        }
         try? settingsStore.save(settings)
         updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
         sendHelperCommand(.applySettings(settings))
@@ -160,12 +260,6 @@ final class AppViewModel: ObservableObject {
         persistAndSyncSettings()
     }
 
-    nonisolated private static func workingAgents(
-        _ monitor: AgentActivityMonitor, _ awake: AgentAwakeSettings, _ processes: [RunningProcess]
-    ) -> [String] {
-        awake.enabled ? monitor.workingAgents(among: awake.watchedProcesses, processes: processes) : []
-    }
-
     private func updateAwake(workingAgents: [String]) {
         let block = settings.agentAwake.block(
             percentage: snapshot.percentage,
@@ -175,15 +269,19 @@ final class AppViewModel: ObservableObject {
         if let session = settings.agentAwake.session, block != nil || session.isExpired(at: Date()) {
             saveSettings { $0.agentAwake.session = nil }
             let time = Date().formatted(date: .omitted, time: .shortened)
-            sessionNotice = "\(time) \(block.map(Self.reason) ?? "정한 시간이 지나") 절전 방지를 껐습니다."
+            let reason = "\(block.map(Self.reason) ?? "정한 시간이 지나") 절전 방지를 껐습니다."
+            sessionNotice = "\(time) \(reason)"
+            notify(.awakeEnded, detail: reason)
         }
         let paused = workingAgents.isEmpty ? nil : block.map { "\(Self.reason($0)) 작업 중에도 절전을 막지 않습니다." }
         let notice = paused ?? sessionNotice
         if awakeNotice != notice { awakeNotice = notice }
+        let isCalibrating = decision != nil && decision?.calibrationStage != .idle
+        let isFilling = settings.extra.keepsAwakeUntilLimit && snapshot.isCharging && snapshot.percentage < currentLimit
         let status = awakeGuard.tick(
             settings: settings.agentAwake,
             workingAgents: block == nil ? workingAgents : [],
-            forceAwake: decision != nil && decision?.calibrationStage != .idle
+            forceAwake: isCalibrating || (isFilling && block == nil)
         )
         if awakeStatus != status { awakeStatus = status }
     }
@@ -207,6 +305,47 @@ final class AppViewModel: ObservableObject {
         persistAndSyncSettings()
     }
 
+    // MARK: - Charging
+
+    func setLimit(_ percent: Int) {
+        if usesNativeLimit {
+            guard NativeChargeLimitClient.supportedRange.contains(percent) else { return askForHelper() }
+            setNativeLimit(percent)
+        } else {
+            settings.mode = .manual
+            settings.manualUpperLimit = percent
+            settings.manualSailingLower = min(settings.manualSailingLower, max(40, percent - 5))
+            persistAndSyncSettings()
+        }
+    }
+
+    var isTopUpActive: Bool { usesNativeLimit ? settings.topUp != nil : decision?.topUpActive == true }
+
+    func pauseCharging() { hold(at: snapshot.percentage) }
+
+    func discharge(to percent: Int) {
+        guard snapshot.percentage > percent else { return }
+        hold(at: percent)
+    }
+
+    private func hold(at percent: Int) {
+        guard helperConnected else { return askForHelper() }
+        sendHelperCommand(.hold(percent))
+    }
+
+    func resumeCharging() {
+        if usesNativeLimit {
+            if settings.topUp != nil { toggleTopUp() }
+        } else {
+            previewEngine.resumeNormalCharging()
+            sendHelperCommand(.resumeCharging)
+        }
+    }
+
+    private func askForHelper() {
+        lastError = "이 기능은 확장 제어(Helper)가 필요합니다. 설정 탭에서 설치 명령을 복사해 주세요."
+    }
+
     func toggleTopUp() {
         if usesNativeLimit {
             if let session = settings.topUp {
@@ -226,6 +365,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleCalibration() {
+        guard !usesNativeLimit else { return askForHelper() }
         if decision?.calibrationStage != .idle && decision != nil {
             previewEngine.cancelCalibration()
             sendHelperCommand(.cancelCalibration)
@@ -233,6 +373,87 @@ final class AppViewModel: ObservableObject {
             previewEngine.startCalibration()
             sendHelperCommand(.startCalibration)
         }
+    }
+
+    func setAutoCalibration(_ on: Bool) {
+        settings.manualAutoCalibrationEnabled = on
+        // Counts from now, or the first one would never come.
+        if on, settings.lastCalibrationDate == nil { settings.lastCalibrationDate = Date() }
+        persistAndSyncSettings()
+    }
+
+    // MARK: - Automation
+
+    func open(_ url: URL) {
+        guard let action = AutomationAction(url: url) else {
+            lastError = "알 수 없는 주소라 실행하지 않았습니다: \(url.absoluteString.prefix(80))"
+            return
+        }
+        perform(action)
+    }
+
+    func perform(_ action: AutomationAction) {
+        lastError = nil
+        switch action {
+        case .setLimit(let percent): setLimit(percent)
+        case .topUp: if !isTopUpActive { toggleTopUp() }
+        case .normalCharging: resumeCharging()
+        case .pauseCharging: pauseCharging()
+        case .discharge(let percent): discharge(to: percent)
+        case .calibrate: if decision?.calibrationStage ?? .idle == .idle { toggleCalibration() }
+        case .lowPower(let on):
+            guard helperConnected else { return askForHelper() }
+            settings.extra.lowPower = .unmanaged
+            persistAndSyncSettings()
+            sendHelperCommand(.setLowPower(on))
+        case .keepAwake(let hours): startAwakeSession(hours: hours)
+        case .allowSleep: stopAwakeSession()
+        }
+    }
+
+    private func runSchedule() {
+        let now = Date()
+        let due = settings.extra.schedule.filter { $0.isDue(since: lastScheduleCheck, now: now) }
+        lastScheduleCheck = now
+        guard !due.isEmpty else { return }
+        saveSettings { settings in
+            for rule in due where rule.weekdays.isEmpty {
+                guard let index = settings.extra.schedule.firstIndex(where: { $0.id == rule.id }) else { continue }
+                settings.extra.schedule[index].isOn = false
+            }
+        }
+        for rule in due {
+            perform(rule.action)
+            notify(.schedule, detail: rule.action.title)
+        }
+    }
+
+    // MARK: - Alerts
+
+    func setAlert(_ kind: AlertKind, _ on: Bool) {
+        if on {
+            settings.extra.alerts.insert(kind)
+            notifier.requestPermission { [weak self] allowed in
+                if !allowed {
+                    self?.lastError = "알림이 꺼져 있습니다. 시스템 설정 → 알림에서 MacBatteryGuard를 허용해 주세요."
+                }
+            }
+        } else {
+            settings.extra.alerts.remove(kind)
+        }
+        persistAndSyncSettings()
+    }
+
+    private func notify(_ kind: AlertKind, detail: String? = nil) {
+        guard settings.extra.alerts.contains(kind) else { return }
+        let text: String
+        switch kind {
+        case .limitReached: text = "배터리가 \(snapshot.percentage)%입니다. 충전 제한에 도달했습니다."
+        case .lowBattery: text = "배터리가 \(snapshot.percentage)% 남았습니다."
+        case .hot: text = String(format: "배터리 온도가 %.0f°C입니다.", snapshot.temperatureC)
+        case .awakeEnded, .schedule: text = detail ?? ""
+        }
+        notifier.send(title: kind.title, body: text)
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -249,28 +470,27 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func copyHelperInstallCommand() {
-        let bundleDir = Bundle.main.bundleURL.deletingLastPathComponent()
-        let repoScript = bundleDir.deletingLastPathComponent().appendingPathComponent("scripts/install-helper.sh")
-        let cmd: String
-        if FileManager.default.fileExists(atPath: repoScript.path) {
-            cmd = "sudo bash \"\(repoScript.path)\""
-        } else {
-            cmd = "sudo bash scripts/install-helper.sh"
-        }
+    enum HelperScript: String {
+        case install = "install-helper.sh"
+        case uninstall = "uninstall-helper.sh"
+    }
+
+    @Published private(set) var copiedScript: HelperScript?
+
+    func copyHelperCommand(_ script: HelperScript) {
+        let path = Bundle.main.resourceURL?.appendingPathComponent(script.rawValue).path ?? "scripts/\(script.rawValue)"
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(cmd, forType: .string)
-        copiedInstallCommand = true
+        NSPasteboard.general.setString("sudo bash \"\(path)\"", forType: .string)
+        copiedScript = script
         Task {
             try? await Task.sleep(for: .seconds(2.5))
-            await MainActor.run {
-                self.copiedInstallCommand = false
-            }
+            if copiedScript == script { copiedScript = nil }
         }
     }
 
     func quitSafely() {
-        if !usesNativeLimit {
+        // With a macOS limit the helper keeps working, so the limit holds while the app is closed.
+        if !supportsNativeLimit {
             _ = try? ipc.send(.restoreDefault)
         }
         NSApplication.shared.terminate(nil)
@@ -295,42 +515,12 @@ final class AppViewModel: ObservableObject {
     }
 
     private func checkLimitAfterWake() {
-        guard usesNativeLimit else { return }
         limitCheckPending = true
         nativeEpoch += 1 // Ignore a refresh that read the limit before the Mac slept.
         refresh()
     }
 
-    private func refreshNative() {
-        let epoch = nativeEpoch
-        let client = nativeClient
-        let reader = telemetry
-        let monitor = agentMonitor
-        let awake = settings.agentAwake
-        Task.detached(priority: .utility) { [weak self] in
-            let processes = ProcessInspector.runningProcesses()
-            let found = ConflictDetector.detectRunningConflicts(in: processes.map(\.path))
-            let working = Self.workingAgents(monitor, awake, processes)
-            let snap = try? reader.readSnapshot()
-            let limit = try? client.readState()
-            await self?.applyNativeRefresh(
-                snapshot: snap, limit: limit, conflicts: found, workingAgents: working, epoch: epoch
-            )
-        }
-    }
-
-    private func applyNativeRefresh(
-        snapshot newSnapshot: BatterySnapshot?, limit: NativeLimitState?, conflicts found: [String],
-        workingAgents: [String], epoch: Int
-    ) {
-        // Every assignment below redraws the menu, so publish only what changed.
-        if conflicts != found {
-            if found.isEmpty { lastError = nil }
-            conflicts = found
-        }
-        if let newSnapshot { snapshot = newSnapshot }
-        updateAwake(workingAgents: settings.agentAwake.enabled ? workingAgents : [])
-
+    private func applyNativeLimit(_ limit: NativeLimitState?, epoch: Int) {
         guard epoch == nativeEpoch, !isApplyingLimit else { return }
         let wasReadable = nativeLimit != nil
         if nativeLimit != limit { nativeLimit = limit }
@@ -438,115 +628,20 @@ final class AppViewModel: ObservableObject {
     }
 
     private func sendHelperCommand(_ command: HelperCommand) {
-        guard !usesNativeLimit else { return }
+        guard helperConnected else { return }
         let ipcClient = ipc
         Task.detached(priority: .userInitiated) { [weak self] in
-            if let resp = try? ipcClient.send(command), resp.ok, let status = resp.status {
-                await MainActor.run {
-                    self?.helperConnected = true
-                    self?.helperRunningAsRoot = status.isRunningAsRoot
-                    self?.snapshot = status.snapshot
-                    self?.capabilities = status.capabilities
-                    self?.decision = status.decision
-                    self?.lastError = status.lastHardwareError
-                }
-            } else {
-                await MainActor.run {
-                    self?.refresh()
-                }
-            }
+            let response = try? ipcClient.send(command)
+            await self?.finishHelperCommand(response)
         }
     }
 
-    // MARK: - Display Helpers
-
-    var menuBarSymbol: String {
-        if decision?.phase == .thermalPaused {
-            return "flame.fill"
+    private func finishHelperCommand(_ response: HelperResponse?) {
+        guard let response, response.ok, let status = response.status else {
+            lastError = response?.message ?? "Helper가 응답하지 않습니다."
+            return
         }
-        if decision?.phase == .calibrating {
-            return "arrow.triangle.2.circlepath"
-        }
-        if awakeStatus.isPreventingSleep {
-            return "bolt.shield.fill"
-        }
-        if snapshot.isCharging {
-            return "battery.100percent.bolt"
-        }
-        switch snapshot.percentage {
-        case 80...100: return "battery.100percent"
-        case 55..<80: return "battery.75percent"
-        case 30..<55: return "battery.50percent"
-        case 15..<30: return "battery.25percent"
-        default: return "battery.0percent"
-        }
-    }
-
-    var nativePhase: NativeChargePhase {
-        NativeChargePhase(snapshot: snapshot, limit: nativeLimit?.effectiveLimit ?? 100)
-    }
-
-    /// The official steps, plus the current value when something else set one in between.
-    var limitOptions: [Int] {
-        Set(nativeLimitOptions + [nativeLimit?.effectiveLimit].compactMap { $0 }).sorted()
-    }
-
-    var phaseBadgeText: String {
-        if usesNativeLimit {
-            let limit = nativeLimit?.effectiveLimit ?? 100
-            switch nativePhase {
-            case .onBattery: return "배터리 사용 중"
-            case .charging: return settings.topUp != nil ? "Top Up 100% 충전 중" : "\(limit)%까지 충전 중"
-            case .full: return "충전 완료 (100%)"
-            case .holding: return "\(limit)% 유지 중"
-            case .drainingToLimit: return "\(limit)%까지 낮추는 중"
-            case .waiting: return "충전 대기 중"
-            }
-        }
-        guard let phase = decision?.phase else {
-            return snapshot.externalConnected ? "모니터링 중" : "배터리 사용 중"
-        }
-        switch phase {
-        case .onBattery: return "배터리 사용 중"
-        case .charging: return settings.mode == .autoOptimal ? "오토 충전 중" : "충전 중"
-        case .holdingAtLimit: return "상한 유지 중 (\(settings.effectivePolicy.upperLimit)%)"
-        case .sailingResting: return "Sailing 대기 (\(settings.effectivePolicy.sailingLower)%–\(settings.effectivePolicy.upperLimit)%)"
-        case .thermalPaused: return "발열 보호 중"
-        case .topUpCharging: return "Top Up 100% 충전 중"
-        case .topUpFull: return "Top Up 완료 (100%)"
-        case .calibrating: return "캘리브레이션 진행 중"
-        case .unsupported: return "SMC 미지원"
-        }
-    }
-
-    var phaseBadgeColor: Color {
-        if usesNativeLimit {
-            switch nativePhase {
-            case .holding, .full: return .green
-            case .charging: return .orange
-            case .onBattery, .drainingToLimit: return .blue
-            case .waiting: return .secondary
-            }
-        }
-        guard let phase = decision?.phase else { return .secondary }
-        switch phase {
-        case .holdingAtLimit, .sailingResting, .topUpFull: return .green
-        case .charging, .topUpCharging: return .orange
-        case .thermalPaused: return .red
-        case .calibrating: return .purple
-        case .onBattery: return .blue
-        case .unsupported: return .gray
-        }
-    }
-
-    var backendLabel: String {
-        if usesNativeLimit { return "macOS 충전 제한" }
-        guard let caps = capabilities else { return "감지 중" }
-        switch caps.chargeBackend {
-        case .firmwareHysteresis: return "SMC Firmware (bfF0)"
-        case .tahoeCHTE: return "SMC Tahoe (CHTE)"
-        case .legacyCH0BC: return "SMC Legacy (CH0B)"
-        case .unsupported: return "미지원"
-        }
+        lastError = status.lastHardwareError
+        if helperConnected { applyHelperStatus(status) }
     }
 }

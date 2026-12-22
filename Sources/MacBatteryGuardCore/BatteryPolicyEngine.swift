@@ -17,6 +17,9 @@ public enum GuardPhase: String, Codable, Sendable, Equatable {
     case topUpCharging
     case topUpFull
     case calibrating
+    /// Held where it is because the user paused charging.
+    case paused
+    case discharging
     case unsupported
 }
 
@@ -46,12 +49,29 @@ public struct BatteryPolicyEngine: Sendable {
     public private(set) var isThermalPaused: Bool = false
     public private(set) var isSailingResting: Bool = false
     public private(set) var lastCalibrationCompletedDate: Date?
+    /// Charging stays off at or below this level until the user resumes or unplugs.
+    public private(set) var holdTarget: Int?
+    /// Cutting the adapter off looks the same as unplugging it, so remember who did it.
+    private var isCuttingAdapter = false
 
     public init(lastCalibrationDate: Date? = nil) {
         self.lastCalibrationCompletedDate = lastCalibrationDate
     }
 
+    /// Pauses charging at the current level, or discharges to a lower one first.
+    public mutating func hold(at percent: Int) {
+        resumeNormalCharging()
+        holdTarget = percent
+    }
+
+    public mutating func resumeNormalCharging() {
+        cancelTopUp()
+        cancelCalibration()
+        holdTarget = nil
+    }
+
     public mutating func startTopUp() {
+        holdTarget = nil
         calibrationStage = .idle
         topUpActive = true
         topUpReachedFull = false
@@ -63,6 +83,7 @@ public struct BatteryPolicyEngine: Sendable {
     }
 
     public mutating func startCalibration() {
+        holdTarget = nil
         topUpActive = false
         topUpReachedFull = false
         calibrationStage = .chargingTo100
@@ -77,6 +98,49 @@ public struct BatteryPolicyEngine: Sendable {
         settings: AppSettings,
         capabilities: SMCCapabilities,
         now: Date = Date()
+    ) -> PolicyDecision {
+        let decision = decide(snapshot: snapshot, settings: settings, capabilities: capabilities, now: now)
+        isCuttingAdapter = decision.action == .forceDischarge && capabilities.chargeBackend != .macOSLimit
+        return decision
+    }
+
+    /// The macOS charge limit that carries out a decision, or nil to leave the limit alone.
+    public func macOSLimit(for decision: PolicyDecision, percentage: Int, settings: AppSettings) -> Int? {
+        let policy = settings.effectivePolicy
+        let here = max(Self.lowestLimit, min(100, percentage))
+        // macOS drains a battery above the limit, unless the limit follows the battery down.
+        let resting = settings.extra.drainsToLimit == false ? max(policy.upperLimit, here) : policy.upperLimit
+        switch decision.phase {
+        case .unsupported:
+            return nil
+        case .topUpCharging, .topUpFull:
+            return 100
+        case .calibrating:
+            switch decision.calibrationStage {
+            case .dischargingTo15: return 15
+            case .dischargingToTarget: return policy.upperLimit
+            case .idle, .chargingTo100, .rechargingTo100: return 100
+            }
+        case .discharging:
+            return holdTarget ?? here
+        case .thermalPaused, .paused, .sailingResting:
+            return here
+        case .onBattery:
+            // Set before the charger comes back, so charging does not start for a moment first.
+            if calibrationStage != .idle || topUpActive { return nil }
+            return isSailingResting && percentage < policy.upperLimit ? here : resting
+        case .charging, .holdingAtLimit:
+            return resting
+        }
+    }
+
+    public static let lowestLimit = 10
+
+    private mutating func decide(
+        snapshot: BatterySnapshot,
+        settings: AppSettings,
+        capabilities: SMCCapabilities,
+        now: Date
     ) -> PolicyDecision {
         let policy = settings.effectivePolicy
         let calibrationDue = isCalibrationDue(
@@ -97,17 +161,17 @@ public struct BatteryPolicyEngine: Sendable {
             )
         }
 
-        // Unplugged handling: reset transient states safely
-        if !snapshot.externalConnected {
-            if calibrationStage != .idle {
-                calibrationStage = .idle
-            }
+        // Unplugged handling: reset transient states safely. A calibration waits for the charger.
+        if !snapshot.externalConnected && !isCuttingAdapter {
+            holdTarget = nil
             if topUpActive && topUpReachedFull {
                 topUpActive = false
                 topUpReachedFull = false
             }
-            if snapshot.percentage <= policy.sailingLower {
+            if !policy.sailingEnabled || snapshot.percentage <= policy.sailingLower {
                 isSailingResting = false
+            } else if snapshot.percentage >= policy.upperLimit {
+                isSailingResting = true
             }
             isThermalPaused = false
             return PolicyDecision(
@@ -162,6 +226,22 @@ public struct BatteryPolicyEngine: Sendable {
             )
         }
 
+        if let holdTarget {
+            let isAbove = snapshot.percentage > holdTarget
+            let canDischarge = capabilities.canDischarge
+            return PolicyDecision(
+                phase: isAbove && canDischarge ? .discharging : .paused,
+                action: isAbove && canDischarge ? .forceDischarge : .inhibitCharging,
+                magSafeLED: isAbove && canDischarge ? .off : .green,
+                reason: isAbove && canDischarge
+                    ? "Discharging to \(holdTarget)% (now \(snapshot.percentage)%)."
+                    : "Charging paused at \(snapshot.percentage)%.",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
         // Top Up to 100% override
         if topUpActive {
             if snapshot.percentage >= 100 || snapshot.fullyCharged {
@@ -201,6 +281,20 @@ public struct BatteryPolicyEngine: Sendable {
                     : .allowCharging,
                 magSafeLED: snapshot.percentage >= 100 ? .green : .orange,
                 reason: "Charge limit set to 100% (normal charging).",
+                calibrationStage: .idle,
+                topUpActive: false,
+                calibrationDue: calibrationDue
+            )
+        }
+
+        // macOS 27 drains to its limit by itself. Elsewhere the adapter has to be cut off for that.
+        if settings.extra.drainsToLimit == true, capabilities.chargeBackend != .macOSLimit,
+           capabilities.canDischarge, snapshot.percentage > policy.upperLimit {
+            return PolicyDecision(
+                phase: .discharging,
+                action: .forceDischarge,
+                magSafeLED: .off,
+                reason: "Discharging to the \(policy.upperLimit)% limit (now \(snapshot.percentage)%).",
                 calibrationStage: .idle,
                 topUpActive: false,
                 calibrationDue: calibrationDue
@@ -276,7 +370,7 @@ public struct BatteryPolicyEngine: Sendable {
         now: Date,
         calibrationDue: Bool
     ) -> PolicyDecision {
-        guard capabilities.adapterBackend != .unsupported else {
+        guard capabilities.canDischarge else {
             calibrationStage = .idle
             return PolicyDecision(
                 phase: .unsupported,

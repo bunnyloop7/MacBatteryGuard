@@ -5,6 +5,8 @@ public enum HelperConstants {
     public static let socketPath = "/var/run/macbatteryguard.sock"
     public static let daemonSettingsPath = "/Library/Application Support/MacBatteryGuard/settings.json"
     public static let launchDaemonLabel = "com.bunnyloop7.macbatteryguardd"
+    /// Raised whenever app and helper would misunderstand each other, so the app can ask for a reinstall.
+    public static let protocolVersion = 2
 }
 
 public enum HelperCommand: Codable, Sendable {
@@ -15,6 +17,10 @@ public enum HelperCommand: Codable, Sendable {
     case cancelTopUp
     case startCalibration
     case cancelCalibration
+    /// Keeps the battery at this level or lower until `resumeCharging` or unplugging.
+    case hold(Int)
+    case resumeCharging
+    case setLowPower(Bool)
     case restoreDefault
 }
 
@@ -27,6 +33,9 @@ public struct DaemonStatusPayload: Codable, Sendable {
     public let settings: AppSettings
     public let conflicts: [String]
     public let lastHardwareError: String?
+    public let protocolVersion: Int
+    /// False once macOS refused a limit below 80%.
+    public let acceptsLowLimits: Bool
 
     public init(
         daemonVersion: String,
@@ -36,7 +45,8 @@ public struct DaemonStatusPayload: Codable, Sendable {
         decision: PolicyDecision,
         settings: AppSettings,
         conflicts: [String],
-        lastHardwareError: String?
+        lastHardwareError: String?,
+        acceptsLowLimits: Bool = true
     ) {
         self.daemonVersion = daemonVersion
         self.isRunningAsRoot = isRunningAsRoot
@@ -46,6 +56,8 @@ public struct DaemonStatusPayload: Codable, Sendable {
         self.settings = settings
         self.conflicts = conflicts
         self.lastHardwareError = lastHardwareError
+        self.protocolVersion = HelperConstants.protocolVersion
+        self.acceptsLowLimits = acceptsLowLimits
     }
 }
 
