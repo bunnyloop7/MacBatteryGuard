@@ -46,6 +46,8 @@ private struct PopoverContentView: View {
             .padding(14)
         }
         .frame(maxHeight: 640)
+        // A ScrollView has no height of its own, so the menu bar popup would collapse to a thin line.
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Header Telemetry Card
