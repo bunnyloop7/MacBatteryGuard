@@ -26,27 +26,19 @@ final class Notifier {
 
 /// Receives `macbatteryguard://` links, also the one that started the app.
 @MainActor
-final class LinkReceiver: NSObject {
-    static let shared = LinkReceiver()
-    private var waiting: [URL] = []
-    var onOpen: ((URL) -> Void)? {
+final class LinkReceiver: NSObject, NSApplicationDelegate {
+    private static var waiting: [URL] = []
+    static var onOpen: ((URL) -> Void)? {
         didSet {
             waiting.forEach { onOpen?($0) }
             waiting = []
         }
     }
 
-    func register() {
-        NSAppleEventManager.shared().setEventHandler(
-            self, andSelector: #selector(open(_:reply:)),
-            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL)
-        )
-    }
-
-    @objc private func open(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
-        guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue.flatMap(URL.init(string:))
-        else { return }
-        if let onOpen { onOpen(url) } else { waiting.append(url) }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if let onOpen = Self.onOpen { onOpen(url) } else { Self.waiting.append(url) }
+        }
     }
 }
 

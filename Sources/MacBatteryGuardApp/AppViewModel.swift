@@ -90,7 +90,7 @@ final class AppViewModel: ObservableObject {
             return (self.settings.extra.locksWhenLidCloses && self.awakeStatus.isHoldingLid,
                     self.settings.extra.mutesWhenDisplaySleeps)
         }
-        LinkReceiver.shared.onOpen = { [weak self] url in self?.open(url) }
+        LinkReceiver.onOpen = { [weak self] url in self?.open(url) }
         refresh()
         startPolling()
     }

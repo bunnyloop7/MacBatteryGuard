@@ -11,11 +11,8 @@ enum Main {
 }
 
 struct MacBatteryGuardApp: App {
+    @NSApplicationDelegateAdaptor(LinkReceiver.self) private var linkReceiver
     @StateObject private var vm = AppViewModel()
-
-    init() {
-        LinkReceiver.shared.register()
-    }
 
     var body: some Scene {
         MenuBarExtra {
