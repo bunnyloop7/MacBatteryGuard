@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import MacBatteryGuardCore
 import ServiceManagement
@@ -48,6 +49,8 @@ final class AppViewModel: ObservableObject {
     private var sessionNotice: String?
     private var previewEngine = BatteryPolicyEngine()
     private var timer: Timer?
+    let menuBarItem = MenuBarItem()
+    private var menuBarUpdates: AnyCancellable?
     private let localCapabilities: SMCCapabilities?
     private let historyURL: URL
     private var alertTracker = AlertTracker()
@@ -90,6 +93,16 @@ final class AppViewModel: ObservableObject {
             return (self.settings.extra.locksWhenLidCloses && self.awakeStatus.isHoldingLid,
                     self.settings.extra.mutesWhenDisplaySleeps)
         }
+        // Runs after the change that announced itself.
+        menuBarUpdates = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.menuBarItem.show(MenuBarItem.Content(
+                    symbol: self.settings.extra.menuBarStyle == .percent ? nil : self.menuBarSymbol,
+                    text: self.menuBarText
+                ))
+            }
+        }
         LinkReceiver.onOpen = { [weak self] url in self?.open(url) }
         refresh()
         startPolling()
@@ -97,7 +110,7 @@ final class AppViewModel: ObservableObject {
 
     func startPolling() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refresh()
             }

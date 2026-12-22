@@ -26,6 +26,7 @@ final class DaemonController: @unchecked Sendable {
     private var isSuspended = false
     private var isAsleep = false
     private var lastAppContact = Date()
+    private var conflicts: (names: [String], date: Date) = ([], .distantPast)
 
     /// The app asks for the status every few seconds, so a silence this long means it is closed.
     private static let appSilence: TimeInterval = 120
@@ -79,13 +80,21 @@ final class DaemonController: @unchecked Sendable {
         guard geteuid() == 0, !isSuspended else { return }
         applyPowerModeLocked(snapshot)
         // Two apps correcting each other would switch charging on and off endlessly.
-        guard ConflictDetector.detectRunningConflicts().isEmpty else { return }
+        guard conflictsLocked().isEmpty else { return }
         if capabilities.chargeBackend == .macOSLimit {
             applyMacOSLimitLocked(decision: decision, snapshot: snapshot)
         } else {
             applyHardwareActionLocked(decision: decision)
         }
         applyLEDLocked(decision)
+    }
+
+    /// Looking through every process is the most expensive step, so it runs a few times a minute.
+    private func conflictsLocked() -> [String] {
+        if Date().timeIntervalSince(conflicts.date) > 14 {
+            conflicts = (ConflictDetector.detectRunningConflicts(), Date())
+        }
+        return conflicts.names
     }
 
     private func applyMacOSLimitLocked(decision: PolicyDecision, snapshot: BatterySnapshot) {
@@ -254,7 +263,7 @@ final class DaemonController: @unchecked Sendable {
             capabilities: capabilities,
             decision: decision,
             settings: settings,
-            conflicts: ConflictDetector.detectRunningConflicts(),
+            conflicts: conflictsLocked(),
             lastHardwareError: lastHardwareError,
             acceptsLowLimits: keeper.acceptsLowLimits
         )

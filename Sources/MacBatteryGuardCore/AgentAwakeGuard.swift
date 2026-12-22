@@ -33,7 +33,8 @@ public enum ConflictDetector {
     ) -> [String] {
         let targets = knownConflictNames.map { (name: $0, base: $0.lowercased()[...], app: "\($0.lowercased()).app"[...]) }
         var found = Set<String>()
-        for path in paths {
+        // The programs of macOS itself are most of the list and never one of these.
+        for path in paths where !path.hasPrefix("/System/") && !path.hasPrefix("/usr/libexec/") {
             let parts = path.lowercased().split(separator: "/")
             guard let base = parts.last else { continue }
             if base.hasSuffix("aldente-pro.helper") {

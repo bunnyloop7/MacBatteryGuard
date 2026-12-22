@@ -48,6 +48,7 @@ public final class AgentActivityMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var listings: [String: (date: Date, files: [String])] = [:]
     private var logs: [String: TurnLog] = [:]
+    private var answers: [String: (sql: String, written: [Date?], value: Double?)] = [:]
 
     public init(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -228,7 +229,16 @@ public final class AgentActivityMonitor: @unchecked Sendable {
     }
 
     /// Runs a query that returns one number, without ever writing next to the agent's database.
+    /// Asks a database again only after something was written to it.
     private func queryNumber(_ file: URL, _ sql: String) -> Double? {
+        let written = [modified(file.path), modified(file.path + "-wal")]
+        if let last = answers[file.path], last.sql == sql, last.written == written { return last.value }
+        let value = readNumber(file, sql)
+        answers[file.path] = (sql, written, value)
+        return value
+    }
+
+    private func readNumber(_ file: URL, _ sql: String) -> Double? {
         guard FileManager.default.fileExists(atPath: file.path),
               let path = file.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
         // Without a write-ahead log nobody has it open, and a normal read-only open would be refused.

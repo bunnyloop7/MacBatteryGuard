@@ -12,24 +12,46 @@ enum Main {
 
 struct MacBatteryGuardApp: App {
     @NSApplicationDelegateAdaptor(LinkReceiver.self) private var linkReceiver
-    @StateObject private var vm = AppViewModel()
+    /// Not observed here: macOS redraws the menu bar item whenever this struct is evaluated again.
+    private let vm = AppViewModel()
 
     var body: some Scene {
         MenuBarExtra {
             PopoverContentView(vm: vm)
                 .frame(width: 364)
         } label: {
-            HStack(spacing: 4) {
-                if vm.settings.extra.menuBarStyle != .percent {
-                    Image(systemName: vm.menuBarSymbol)
-                }
-                if !vm.menuBarText.isEmpty {
-                    Text(vm.menuBarText)
-                        .monospacedDigit()
-                }
-            }
+            MenuBarLabel(item: vm.menuBarItem)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// What the menu bar shows. Changes far less often than the readings behind it.
+@MainActor
+final class MenuBarItem: ObservableObject {
+    struct Content: Equatable {
+        var symbol: String?
+        var text = ""
+    }
+
+    @Published private(set) var content = Content(symbol: "battery.100percent")
+
+    func show(_ new: Content) {
+        if content != new { content = new }
+    }
+}
+
+private struct MenuBarLabel: View {
+    @ObservedObject var item: MenuBarItem
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let symbol = item.content.symbol { Image(systemName: symbol) }
+            if !item.content.text.isEmpty {
+                Text(item.content.text)
+                    .monospacedDigit()
+            }
+        }
     }
 }
 
@@ -67,6 +89,7 @@ private struct PopoverContentView: View {
         .frame(maxHeight: 640)
         // A ScrollView has no height of its own, so the menu bar popup would collapse to a thin line.
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { vm.refresh() }
     }
 
     private var footer: some View {
