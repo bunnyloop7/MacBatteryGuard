@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreAudio
 import IOKit
 import MacBatteryGuardCore
@@ -60,12 +61,16 @@ final class SystemHooks {
             },
             center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard self?.didMute == true else { return }
-                    self?.didMute = false
-                    Self.setMuted(false)
+                    self?.restoreMuteIfNeeded()
                 }
             }
         ]
+    }
+
+    func restoreMuteIfNeeded() {
+        guard didMute else { return }
+        didMute = false
+        Self.setMuted(false)
     }
 
     static var isLidClosed: Bool {
@@ -120,18 +125,34 @@ final class EnergyMonitor: ObservableObject {
     }
 
     @Published private(set) var rows: [Row]?
+    @Published private(set) var isRefreshing = false
 
-    func watch() async {
+    func watch(options: @escaping @MainActor () -> (threshold: EnergyThreshold, includeBackground: Bool)) async {
         while !Task.isCancelled {
             // The popup is this app's only window, and it is the key window while it is open.
             if rows == nil || NSApp.keyWindow != nil {
-                let all = await Task.detached(priority: .utility) { EnergyUse.current() }.value
-                let own = Bundle.main.bundlePath
-                rows = all.filter { $0.impact >= EnergyUse.significant && $0.path != own }.prefix(5)
-                    .map { Row(use: $0, app: Self.quittable($0)) }
+                let config = options()
+                await sample(threshold: config.threshold, includeBackground: config.includeBackground)
             }
             try? await Task.sleep(for: .seconds(10))
         }
+    }
+
+    func refreshNow(threshold: EnergyThreshold, includeBackground: Bool) {
+        Task { await sample(threshold: threshold, includeBackground: includeBackground) }
+    }
+
+    private func sample(threshold: EnergyThreshold, includeBackground: Bool) async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let all = await Task.detached(priority: .utility) { EnergyUse.current() }.value
+        let own = Bundle.main.bundlePath
+        let minImpact = threshold.minimumImpact
+        rows = all
+            .filter { $0.impact >= minImpact && $0.path != own && (includeBackground || $0.isAppBundle) }
+            .prefix(5)
+            .map { Row(use: $0, app: Self.quittable($0)) }
     }
 
     /// Only regular apps can be asked to quit. The system's own services must not be.
@@ -139,6 +160,108 @@ final class EnergyMonitor: ObservableObject {
         guard use.path.hasSuffix(".app") else { return nil }
         return NSWorkspace.shared.runningApplications.first {
             $0.bundleURL?.path == use.path && $0.activationPolicy == .regular
+        }
+    }
+}
+
+/// Optional global keyboard shortcuts via Carbon `RegisterEventHotKey` (no Accessibility permission needed).
+@MainActor
+final class GlobalHotkeyManager {
+    enum Shortcut: UInt32, CaseIterable {
+        case toggleTopUp = 1
+        case togglePause = 2
+        case toggleAwake = 3
+        case toggleLowPower = 4
+
+        var keyCode: UInt32 {
+            switch self {
+            case .toggleTopUp: return UInt32(kVK_ANSI_T)
+            case .togglePause: return UInt32(kVK_ANSI_P)
+            case .toggleAwake: return UInt32(kVK_ANSI_A)
+            case .toggleLowPower: return UInt32(kVK_ANSI_L)
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .toggleTopUp: return "⌃⌥⌘T · Top Up 토글"
+            case .togglePause: return "⌃⌥⌘P · 충전 일시정지/재개"
+            case .toggleAwake: return "⌃⌥⌘A · 직접 절전 방지 토글"
+            case .toggleLowPower: return "⌃⌥⌘L · 저전력 모드 토글"
+            }
+        }
+    }
+
+    private static let signature: OSType = 0x4D42_4744 // 'MBGD'
+    private static weak var active: GlobalHotkeyManager?
+    private var handlerRef: EventHandlerRef?
+    private var hotKeyRefs: [EventHotKeyRef] = []
+    private var onTrigger: ((Shortcut) -> Void)?
+
+    /// Registers shortcuts and returns any that could not be registered (e.g. conflict with another app).
+    @discardableResult
+    func configure(enabled: Bool, onTrigger: @escaping (Shortcut) -> Void) -> [Shortcut] {
+        self.onTrigger = onTrigger
+        unregisterAll()
+        guard enabled else { return [] }
+        Self.active = self
+
+        var eventSpec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, _ -> OSStatus in
+                var hotKeyID = EventHotKeyID()
+                let err = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard err == noErr, hotKeyID.signature == GlobalHotkeyManager.signature,
+                      let shortcut = Shortcut(rawValue: hotKeyID.id) else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                Task { @MainActor in
+                    GlobalHotkeyManager.active?.onTrigger?(shortcut)
+                }
+                return noErr
+            },
+            1,
+            &eventSpec,
+            nil,
+            &handlerRef
+        )
+        guard status == noErr else { return Shortcut.allCases }
+
+        var failed: [Shortcut] = []
+        let modifiers = UInt32(controlKey | optionKey | cmdKey)
+        for shortcut in Shortcut.allCases {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: Self.signature, id: shortcut.rawValue)
+            if RegisterEventHotKey(shortcut.keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr,
+               let ref {
+                hotKeyRefs.append(ref)
+            } else {
+                failed.append(shortcut)
+            }
+        }
+        return failed
+    }
+
+    func unregisterAll() {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        hotKeyRefs.removeAll()
+        if let handlerRef {
+            RemoveEventHandler(handlerRef)
+            self.handlerRef = nil
         }
     }
 }

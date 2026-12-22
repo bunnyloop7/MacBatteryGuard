@@ -203,6 +203,31 @@ public struct AppSettings: Codable, Sendable, Equatable {
         manualCalibrationIntervalDays = Self.autoOptimalPolicy.calibrationIntervalDays
         magSafeLEDSync = Self.autoOptimalPolicy.magSafeLEDSync
     }
+
+    /// Clamps imported or IPC-delivered settings into safe bounds before persisting or applying.
+    public mutating func sanitize() {
+        manualUpperLimit = max(50, min(100, manualUpperLimit))
+        manualSailingLower = max(40, min(max(40, manualUpperLimit - 2), manualSailingLower))
+        manualThermalPauseC = max(32.0, min(45.0, manualThermalPauseC))
+        manualThermalResumeC = max(25.0, min(manualThermalPauseC - 1.0, manualThermalResumeC))
+        manualCalibrationIntervalDays = max(7, min(90, manualCalibrationIntervalDays))
+        if let limit = preferredLimit {
+            preferredLimit = max(80, min(100, limit))
+        }
+        agentAwake.graceSeconds = max(0, min(300, agentAwake.graceSeconds))
+        if let stop = agentAwake.lowBatteryStop {
+            agentAwake.lowBatteryStop = stop == 0 ? 0 : max(5, min(80, stop))
+        }
+        if let hours = agentAwake.sessionHours {
+            agentAwake.sessionHours = max(AwakeSession.hourRange.lowerBound, min(AwakeSession.hourRange.upperBound, hours))
+        }
+        var ex = extra
+        ex.lowPowerLevel = max(10, min(90, ex.lowPowerLevel))
+        ex.lowBatteryAlertLevel = max(5, min(50, ex.lowBatteryAlertLevel))
+        ex.hotAlertC = max(33.0, min(50.0, ex.hotAlertC))
+        ex.topUpAutoCancelHours = max(0, min(24, ex.topUpAutoCancelHours))
+        extras = ex
+    }
 }
 
 public final class SettingsStore: Sendable {

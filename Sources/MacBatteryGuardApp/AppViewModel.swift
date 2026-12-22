@@ -4,6 +4,7 @@ import Foundation
 import MacBatteryGuardCore
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppViewModel: ObservableObject {
@@ -21,7 +22,14 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var helperOutdated = false
     @Published private(set) var acceptsLowLimits = true
     @Published private(set) var history: BatteryHistory
+    @Published private(set) var powerMode: PowerModeState?
+    @Published private(set) var powerCapabilities: PowerModeCapabilities
+    @Published private(set) var calibrationStartedAt: Date?
+    @Published private(set) var isMacOSCalibrating = false
+    @Published private(set) var powerAverage = PowerRollingAverage()
+    @Published private(set) var hotkeyWarning: String?
     @Published var lastError: String?
+    @Published var statusNotice: String?
     @Published var launchAtLogin: Bool = false
 
     /// macOS 27+ keeps a charge limit itself, which the app can change without the helper.
@@ -56,7 +64,11 @@ final class AppViewModel: ObservableObject {
     private var alertTracker = AlertTracker()
     private let notifier = Notifier()
     private let systemHooks = SystemHooks()
+    private let hotkeys = GlobalHotkeyManager()
     private var lastScheduleCheck = Date()
+    private var lastLocalPowerModeRead: Date = .distantPast
+    private var historyDirty = false
+    private var lastHistorySave: Date = .distantPast
     private var helperError: String?
 
     init() {
@@ -64,6 +76,8 @@ final class AppViewModel: ObservableObject {
         let loaded = settingsStore.load()
         self.settings = loaded
         self.previewEngine = BatteryPolicyEngine(lastCalibrationDate: loaded.lastCalibrationDate)
+        self.powerCapabilities = PowerModeCapabilities.detect()
+        self.powerMode = PowerModeState.current()
         self.snapshot = (try? telemetry.readSnapshot()) ?? BatterySnapshot(
             percentage: 0, isCharging: false, externalConnected: false, fullyCharged: false,
             temperatureC: 0, voltageV: 0, amperageA: 0, powerW: 0, adapterWatts: 0,
@@ -93,6 +107,7 @@ final class AppViewModel: ObservableObject {
             return (self.settings.extra.locksWhenLidCloses && self.awakeStatus.isHoldingLid,
                     self.settings.extra.mutesWhenDisplaySleeps)
         }
+        syncHotkeys()
         // Runs after the change that announced itself.
         menuBarUpdates = objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
             MainActor.assumeIsolated {
@@ -131,6 +146,7 @@ final class AppViewModel: ObservableObject {
         let conflicts: [String]
         let workingAgents: [String]
         let helper: HelperReply
+        let localPowerMode: PowerModeState?
     }
 
     func refresh() {
@@ -141,6 +157,8 @@ final class AppViewModel: ObservableObject {
         let monitor = agentMonitor
         let awake = settings.agentAwake
         let ipcClient = ipc
+        let shouldReadLocalPower = !helperConnected && Date().timeIntervalSince(lastLocalPowerModeRead) >= 60
+        if shouldReadLocalPower { lastLocalPowerModeRead = Date() }
         Task.detached(priority: .utility) { [weak self] in
             let processes = ProcessInspector.runningProcesses()
             let helper = Self.askHelper(ipcClient)
@@ -152,7 +170,8 @@ final class AppViewModel: ObservableObject {
                 conflicts: ConflictDetector.detectRunningConflicts(in: processes.map(\.path)),
                 workingAgents: awake.enabled
                     ? monitor.workingAgents(among: awake.watchedProcesses, processes: processes) : [],
-                helper: helper
+                helper: helper,
+                localPowerMode: shouldReadLocalPower ? PowerModeState.current() : nil
             )
             await self?.apply(reading, epoch: epoch)
         }
@@ -189,9 +208,12 @@ final class AppViewModel: ObservableObject {
                 helperConnected = false
                 helperRunningAsRoot = false
                 decision = nil
+                calibrationStartedAt = nil
+                isMacOSCalibrating = false
                 capabilities = localCapabilities
                 limitCheckPending = true
             }
+            if let local = reading.localPowerMode, powerMode != local { powerMode = local }
             if !supportsNativeLimit, let caps = capabilities {
                 decision = previewEngine.evaluate(snapshot: snapshot, settings: settings, capabilities: caps)
             }
@@ -200,8 +222,25 @@ final class AppViewModel: ObservableObject {
         updateAwake(workingAgents: settings.agentAwake.enabled ? reading.workingAgents : [])
         if usesNativeLimit { applyNativeLimit(reading.limit, epoch: epoch) }
 
-        if history.record(snapshot) { try? history.save(to: historyURL) }
-        for alert in alertTracker.update(snapshot: snapshot, limit: currentLimit) { notify(alert) }
+        powerAverage.record(snapshot)
+        if history.record(snapshot) { historyDirty = true }
+        if historyDirty, Date().timeIntervalSince(lastHistorySave) >= 60 {
+            try? history.save(to: historyURL)
+            historyDirty = false
+            lastHistorySave = Date()
+        }
+        let extra = settings.extra
+        let alerts = alertTracker.update(
+            snapshot: snapshot,
+            limit: currentLimit,
+            decision: decision,
+            lowLevel: extra.lowBatteryAlertLevel,
+            hotC: extra.hotAlertC,
+            isSlowCharger: isSlowCharger,
+            calibrationCompletedDate: settings.lastCalibrationDate,
+            calibrationSnoozed: isCalibrationSnoozed
+        )
+        for alert in alerts { notify(alert) }
         runSchedule()
     }
 
@@ -212,6 +251,10 @@ final class AppViewModel: ObservableObject {
         if capabilities != status.capabilities { capabilities = status.capabilities }
         if decision != status.decision { decision = status.decision }
         if acceptsLowLimits != status.acceptsLowLimits { acceptsLowLimits = status.acceptsLowLimits }
+        if let pm = status.powerMode, powerMode != pm { powerMode = pm }
+        if let caps = status.powerCapabilities, powerCapabilities != caps { powerCapabilities = caps }
+        if calibrationStartedAt != status.calibrationStartedAt { calibrationStartedAt = status.calibrationStartedAt }
+        if isMacOSCalibrating != status.isMacOSCalibrating { isMacOSCalibrating = status.isMacOSCalibrating }
         // Keeps the app's own messages, which the helper knows nothing about.
         if helperError != status.lastHardwareError {
             helperError = status.lastHardwareError
@@ -219,7 +262,10 @@ final class AppViewModel: ObservableObject {
         }
         let calibrated = status.settings.lastCalibrationDate
         if let calibrated, calibrated > settings.lastCalibrationDate ?? .distantPast {
-            saveSettings { $0.lastCalibrationDate = calibrated }
+            saveSettings {
+                $0.lastCalibrationDate = calibrated
+                $0.extra.calibrationSnoozedUntil = nil
+            }
         }
         guard isNew else { return }
         saveSettings {
@@ -230,6 +276,33 @@ final class AppViewModel: ObservableObject {
             $0.extra.helperAdopted = true
             $0.topUp = nil // The helper keeps its own.
         }
+        persistAndSyncSettings()
+    }
+
+    /// True while plugged in and expected to hold/charge, yet battery is draining under load.
+    var isSlowCharger: Bool {
+        guard snapshot.externalConnected, snapshot.powerW < -1.5 else { return false }
+        if usesNativeLimit { return nativePhase != .drainingToLimit }
+        guard let phase = decision?.phase else { return false }
+        switch phase {
+        case .discharging, .calibrating, .paused: return false
+        case .holdingAtLimit: return !isDrainingToLimit
+        default: return true
+        }
+    }
+
+    var isCalibrationSnoozed: Bool {
+        settings.extra.calibrationSnoozedUntil.map { Date() < $0 } ?? false
+    }
+
+    var isCalibrationDueBannerVisible: Bool {
+        helperConnected && capabilities?.canDischarge == true
+            && decision?.calibrationDue == true && decision?.calibrationStage == .idle
+            && !isCalibrationSnoozed
+    }
+
+    func snoozeCalibration(days: Int = 7) {
+        settings.extra.calibrationSnoozedUntil = Date().addingTimeInterval(Double(days) * 86_400)
         persistAndSyncSettings()
     }
 
@@ -245,6 +318,7 @@ final class AppViewModel: ObservableObject {
             settings.preferredLimit = max(80, settings.effectivePolicy.upperLimit)
         }
         try? settingsStore.save(settings)
+        syncHotkeys()
         updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
         sendHelperCommand(.applySettings(settings))
     }
@@ -289,12 +363,18 @@ final class AppViewModel: ObservableObject {
         let paused = workingAgents.isEmpty ? nil : block.map { "\(Self.reason($0)) 작업 중에도 절전을 막지 않습니다." }
         let notice = paused ?? sessionNotice
         if awakeNotice != notice { awakeNotice = notice }
-        let isCalibrating = decision != nil && decision?.calibrationStage != .idle
+        let isCalibrating = decision?.phase == .calibrating
+        let isDischarging = decision?.phase == .discharging
         let isFilling = settings.extra.keepsAwakeUntilLimit && snapshot.isCharging && snapshot.percentage < currentLimit
+        let keepAwakeForDischarge = settings.extra.keepsAwakeWhileDischarging && (isCalibrating || isDischarging)
+        let safeForWake = block != .overheated
+        let holdLidForDischarge = keepAwakeForDischarge && settings.extra.allowsClamshellDischarge && block == nil
+        let holdLidForAgents = !workingAgents.isEmpty && settings.extra.agentAwakeCoversLid && block == nil
         let status = awakeGuard.tick(
             settings: settings.agentAwake,
             workingAgents: block == nil ? workingAgents : [],
-            forceAwake: isCalibrating || (isFilling && block == nil)
+            forceAwake: (isCalibrating && safeForWake) || ((keepAwakeForDischarge || isFilling) && block == nil),
+            holdLid: holdLidForDischarge || holdLidForAgents
         )
         if awakeStatus != status { awakeStatus = status }
     }
@@ -409,18 +489,136 @@ final class AppViewModel: ObservableObject {
         lastError = nil
         switch action {
         case .setLimit(let percent): setLimit(percent)
+        case .autoOptimal: setMode(.autoOptimal)
         case .topUp: if !isTopUpActive { toggleTopUp() }
         case .normalCharging: resumeCharging()
         case .pauseCharging: pauseCharging()
         case .discharge(let percent): discharge(to: percent)
         case .calibrate: if decision?.calibrationStage ?? .idle == .idle { toggleCalibration() }
         case .lowPower(let on):
-            guard helperConnected else { return askForHelper() }
-            settings.extra.lowPower = .unmanaged
+            setPowerMode(on ? .lowPower : .automatic)
+        case .highPower(let on):
+            setPowerMode(on ? .highPower : .automatic)
+        case .powerMode(let level):
+            setPowerMode(level)
+        case .sailing(let on):
+            guard !usesNativeLimit else { return askForHelper() }
+            settings.mode = .manual
+            settings.manualSailingEnabled = on
             persistAndSyncSettings()
-            sendHelperCommand(.setLowPower(on))
         case .keepAwake(let hours): startAwakeSession(hours: hours)
         case .allowSleep: stopAwakeSession()
+        }
+    }
+
+    func setPowerMode(_ level: PowerModeLevel) {
+        guard helperConnected else { return askForHelper() }
+        if level == .highPower && !powerCapabilities.supportsHighPower {
+            lastError = "이 Mac은 고성능 모드를 지원하지 않습니다."
+            return
+        }
+        settings.extra.lowPower = .unmanaged
+        settings.extra.highPower = .unmanaged
+        persistAndSyncSettings()
+        sendHelperCommand(.setPowerMode(level))
+    }
+
+    func applyQuickProfile(upper: Int, sailingLower: Int) {
+        if usesNativeLimit {
+            setLimit(upper)
+            return
+        }
+        settings.mode = .manual
+        settings.manualUpperLimit = upper
+        settings.manualSailingEnabled = upper < 100
+        settings.manualSailingLower = min(sailingLower, max(40, upper - 5))
+        persistAndSyncSettings()
+    }
+
+    private func syncHotkeys() {
+        let failed = hotkeys.configure(enabled: settings.extra.globalHotkeysEnabled) { [weak self] shortcut in
+            guard let self else { return }
+            switch shortcut {
+            case .toggleTopUp:
+                self.toggleTopUp()
+            case .togglePause:
+                let phase = self.decision?.phase
+                if phase == .paused || phase == .discharging { self.resumeCharging() } else { self.pauseCharging() }
+            case .toggleAwake:
+                if self.settings.agentAwake.session != nil {
+                    self.stopAwakeSession()
+                } else {
+                    self.startAwakeSession(hours: self.settings.agentAwake.sessionHours ?? 2)
+                }
+            case .toggleLowPower:
+                let isLow = self.activePowerMode == .lowPower
+                self.setPowerMode(isLow ? .automatic : .lowPower)
+            }
+        }
+        hotkeyWarning = failed.isEmpty
+            ? nil
+            : "일부 단축키가 다른 앱과 충돌해 등록되지 않았습니다: \(failed.map(\.label).joined(separator: ", "))"
+    }
+
+    // MARK: - Export / Import
+
+    func exportHistoryCSV() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "MacBatteryGuard-history.csv"
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try history.exportCSV().write(to: url, atomically: true, encoding: .utf8)
+            showStatusNotice("배터리 기록을 CSV로 저장했습니다.")
+        } catch {
+            lastError = "기록 내보내기 실패: \(error.localizedDescription)"
+        }
+    }
+
+    func exportSettingsJSON() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "MacBatteryGuard-settings.json"
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(settings)
+            try data.write(to: url, options: .atomic)
+            showStatusNotice("설정을 파일로 내보냈습니다.")
+        } catch {
+            lastError = "설정 내보내기 실패: \(error.localizedDescription)"
+        }
+    }
+
+    func importSettingsJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            var loaded = try decoder.decode(AppSettings.self, from: data)
+            loaded.sanitize()
+            loaded.extra.helperAdopted = settings.extra.helperAdopted
+            loaded.agentAwake.session = nil
+            loaded.topUp = nil
+            settings = loaded
+            persistAndSyncSettings()
+            showStatusNotice("설정을 복원했습니다.")
+        } catch {
+            lastError = "설정 파일 형식이 올바르지 않습니다: \(error.localizedDescription)"
+        }
+    }
+
+    private func showStatusNotice(_ message: String) {
+        statusNotice = message
+        Task {
+            try? await Task.sleep(for: .seconds(3.0))
+            if statusNotice == message { statusNotice = nil }
         }
     }
 
@@ -462,8 +660,13 @@ final class AppViewModel: ObservableObject {
         let text: String
         switch kind {
         case .limitReached: text = "배터리가 \(snapshot.percentage)%입니다. 충전 제한에 도달했습니다."
+        case .topUpComplete: text = "배터리가 100%까지 충전되었습니다. 외출 시 충전기를 분리하면 원래 제한으로 돌아갑니다."
         case .lowBattery: text = "배터리가 \(snapshot.percentage)% 남았습니다."
-        case .hot: text = String(format: "배터리 온도가 %.0f°C입니다.", snapshot.temperatureC)
+        case .hot: text = "배터리 온도가 \(formatTemperature(snapshot.temperatureC, decimals: 0))입니다."
+        case .thermalPaused: text = "배터리 온도가 \(formatTemperature(snapshot.temperatureC))에 도달해 충전을 일시 정지했습니다."
+        case .calibrationDue: text = "마지막 보정 이후 \(settings.effectivePolicy.calibrationIntervalDays)일이 지났습니다. 배터리 보정을 권장합니다."
+        case .calibrationComplete: text = "배터리 보정이 완료되어 \(settings.effectivePolicy.upperLimit)% 제한으로 돌아왔습니다."
+        case .slowCharger: text = "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 소모되고 있습니다."
         case .awakeEnded, .schedule: text = detail ?? ""
         }
         notifier.send(title: kind.title, body: text)
@@ -513,7 +716,13 @@ final class AppViewModel: ObservableObject {
     /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
     /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
+        hotkeys.unregisterAll()
+        systemHooks.restoreMuteIfNeeded()
         awakeGuard.stop()
+        if historyDirty {
+            try? history.save(to: historyURL)
+            historyDirty = false
+        }
         saveSettings { $0.agentAwake.session = nil }
         guard usesNativeLimit, let session = settings.topUp, conflicts.isEmpty else { return }
         if (try? nativeClient.setLimit(session.restoreLimit)) != nil {
@@ -553,7 +762,11 @@ final class AppViewModel: ObservableObject {
         }
 
         if let session = settings.topUp {
-            switch session.next(snapshot: snapshot, limit: limit) {
+            switch session.next(
+                snapshot: snapshot,
+                limit: limit,
+                autoCancelHours: settings.extra.topUpAutoCancelHours
+            ) {
             case .keep(let updated):
                 if updated != session { saveTopUp(updated) }
             case .restore(let previous):

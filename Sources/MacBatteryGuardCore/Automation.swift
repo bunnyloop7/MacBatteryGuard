@@ -3,12 +3,16 @@ import Foundation
 /// Something the app can do on a schedule, from a link, or from Shortcuts.
 public enum AutomationAction: Codable, Sendable, Hashable {
     case setLimit(Int)
+    case autoOptimal
     case topUp
     case normalCharging
     case pauseCharging
     case discharge(Int)
     case calibrate
     case lowPower(Bool)
+    case highPower(Bool)
+    case powerMode(PowerModeLevel)
+    case sailing(Bool)
     /// nil hours keep the Mac awake until told otherwise.
     case keepAwake(hours: Int?)
     case allowSleep
@@ -27,6 +31,7 @@ public enum AutomationAction: Codable, Sendable, Hashable {
         case ("limit", _):
             guard let number, Self.limitRange.contains(number) else { return nil }
             self = .setLimit(number)
+        case ("auto", nil): self = .autoOptimal
         case ("discharge", _):
             guard let number, Self.dischargeRange.contains(number) else { return nil }
             self = .discharge(number)
@@ -41,6 +46,13 @@ public enum AutomationAction: Codable, Sendable, Hashable {
         case ("calibrate", nil): self = .calibrate
         case ("lowpower", "on"): self = .lowPower(true)
         case ("lowpower", "off"): self = .lowPower(false)
+        case ("highpower", "on"): self = .highPower(true)
+        case ("highpower", "off"): self = .highPower(false)
+        case ("powermode", "auto"): self = .powerMode(.automatic)
+        case ("powermode", "low"): self = .powerMode(.lowPower)
+        case ("powermode", "high"): self = .powerMode(.highPower)
+        case ("sailing", "on"): self = .sailing(true)
+        case ("sailing", "off"): self = .sailing(false)
         default: return nil
         }
     }

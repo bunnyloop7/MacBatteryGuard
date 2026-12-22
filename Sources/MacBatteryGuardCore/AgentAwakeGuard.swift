@@ -22,6 +22,9 @@ public enum ConflictDetector {
         "batt",
         "Battery Toolkit",
         "Battery-Toolkit",
+        "Energiza",
+        "Energiza Pro",
+        "Charge Limiter",
         "Sapphire"
     ]
     /// Found by their app folder only, because their process names are ordinary words.
@@ -39,6 +42,10 @@ public enum ConflictDetector {
             guard let base = parts.last else { continue }
             if base.hasSuffix("aldente-pro.helper") {
                 found.insert("AlDente")
+                continue
+            }
+            if base.hasPrefix("com.appgineers.energiza") && base.hasSuffix("helper") {
+                found.insert("Energiza")
                 continue
             }
             for target in targets where base == target.base || parts.contains(target.app) {
@@ -127,6 +134,7 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         settings: AgentAwakeSettings,
         workingAgents: [String],
         forceAwake: Bool = false,
+        holdLid: Bool = false,
         now: Date = Date()
     ) -> AgentAwakeStatus {
         lock.lock()
@@ -145,7 +153,7 @@ public final class AgentAwakeGuard: @unchecked Sendable {
             stopCaffeinateLocked()
         }
 
-        if session?.includesLid == true {
+        if session?.includesLid == true || holdLid {
             if lidProcess?.isRunning != true { lidProcess = LidSleepHold.startHolder() }
         } else {
             stopLidHoldLocked()

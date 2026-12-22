@@ -8,8 +8,13 @@ public enum MenuBarStyle: String, Codable, Sendable, CaseIterable {
 
 public enum AlertKind: String, Codable, Sendable, CaseIterable {
     case limitReached
+    case topUpComplete
     case lowBattery
     case hot
+    case thermalPaused
+    case calibrationDue
+    case calibrationComplete
+    case slowCharger
     case awakeEnded
     case schedule
 }
@@ -39,29 +44,57 @@ public enum LowPowerRule: String, Codable, Sendable, CaseIterable {
     case belowLevel
 }
 
+/// What to do after macOS runs an automatic 100% calibration charge on its own.
+public enum AfterMacOSCalibrationAction: String, Codable, Sendable, CaseIterable {
+    /// Drain back down to the configured charge limit.
+    case dischargeToLimit
+    /// Hold at the current percentage without forcing discharge until unplugged.
+    case holdWithoutDischarge
+    /// Continue directly into the 15% discharge phase of full calibration.
+    case continueCalibration
+}
+
 /// Settings added after the first version. Every field has a default, so files without it still load.
 public struct ExtraSettings: Codable, Sendable, Equatable {
     public var menuBarStyle: MenuBarStyle = .iconAndPercent
     public var menuBarShowsPower = false
     public var menuBarShowsTime = false
+    public var menuBarShowsTemperature = false
+    public var menuBarShowsLimit = false
     public var usesHardwarePercentage = false
+    public var usesFahrenheit = false
     public var hiddenSections: Set<HomeSection> = []
     public var alerts: Set<AlertKind> = []
+    public var lowBatteryAlertLevel = 20
+    public var hotAlertC = 40.0
     public var schedule: [ScheduleRule] = []
 
     public var keepsAwakeUntilLimit = false
+    public var keepsAwakeWhileDischarging = false
+    public var allowsClamshellDischarge = false
+    public var agentAwakeCoversLid = false
     public var locksWhenLidCloses = false
     public var mutesWhenDisplaySleeps = false
+
+    // Energy monitoring & Hotkeys
+    public var energyThreshold: EnergyThreshold = .medium
+    public var energyIncludesBackground = false
+    public var globalHotkeysEnabled = false
 
     // Carried out by the helper.
     public var led: LEDMode?
     public var lowPower: LowPowerRule = .unmanaged
     public var lowPowerLevel = 30
+    public var highPower: HighPowerRule = .unmanaged
     /// Uses the battery down to the limit although the charger is attached. Unset keeps what each macOS does
     /// by itself: macOS 27 drains, earlier versions only stop charging.
     public var drainsToLimit: Bool?
     public var pausesChargingAsleep = false
     public var pausesChargingWithoutApp = false
+    /// Hours after Top Up reaches 100% before automatically returning to normal limit (0 disables).
+    public var topUpAutoCancelHours = 0
+    public var afterMacOSCalibration: AfterMacOSCalibrationAction = .dischargeToLimit
+    public var calibrationSnoozedUntil: Date?
     /// Set once the limit chosen before the helper was installed has been carried over to it.
     public var helperAdopted = false
 
@@ -77,19 +110,42 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
         menuBarStyle = read(.menuBarStyle, base.menuBarStyle)
         menuBarShowsPower = read(.menuBarShowsPower, base.menuBarShowsPower)
         menuBarShowsTime = read(.menuBarShowsTime, base.menuBarShowsTime)
+        menuBarShowsTemperature = read(.menuBarShowsTemperature, base.menuBarShowsTemperature)
+        menuBarShowsLimit = read(.menuBarShowsLimit, base.menuBarShowsLimit)
         usesHardwarePercentage = read(.usesHardwarePercentage, base.usesHardwarePercentage)
-        hiddenSections = read(.hiddenSections, base.hiddenSections)
-        alerts = read(.alerts, base.alerts)
+        usesFahrenheit = read(.usesFahrenheit, base.usesFahrenheit)
+        if let rawSections = try? box.decodeIfPresent([String].self, forKey: .hiddenSections) {
+            hiddenSections = Set(rawSections.compactMap(HomeSection.init(rawValue:)))
+        } else {
+            hiddenSections = read(.hiddenSections, base.hiddenSections)
+        }
+        if let rawAlerts = try? box.decodeIfPresent([String].self, forKey: .alerts) {
+            alerts = Set(rawAlerts.compactMap(AlertKind.init(rawValue:)))
+        } else {
+            alerts = read(.alerts, base.alerts)
+        }
+        lowBatteryAlertLevel = min(50, max(5, read(.lowBatteryAlertLevel, base.lowBatteryAlertLevel)))
+        hotAlertC = min(50.0, max(33.0, read(.hotAlertC, base.hotAlertC)))
         schedule = read(.schedule, base.schedule)
         keepsAwakeUntilLimit = read(.keepsAwakeUntilLimit, base.keepsAwakeUntilLimit)
+        keepsAwakeWhileDischarging = read(.keepsAwakeWhileDischarging, base.keepsAwakeWhileDischarging)
+        allowsClamshellDischarge = read(.allowsClamshellDischarge, base.allowsClamshellDischarge)
+        agentAwakeCoversLid = read(.agentAwakeCoversLid, base.agentAwakeCoversLid)
         locksWhenLidCloses = read(.locksWhenLidCloses, base.locksWhenLidCloses)
         mutesWhenDisplaySleeps = read(.mutesWhenDisplaySleeps, base.mutesWhenDisplaySleeps)
+        energyThreshold = read(.energyThreshold, base.energyThreshold)
+        energyIncludesBackground = read(.energyIncludesBackground, base.energyIncludesBackground)
+        globalHotkeysEnabled = read(.globalHotkeysEnabled, base.globalHotkeysEnabled)
         led = read(.led, base.led)
         lowPower = read(.lowPower, base.lowPower)
         lowPowerLevel = min(90, max(10, read(.lowPowerLevel, base.lowPowerLevel)))
+        highPower = read(.highPower, base.highPower)
         drainsToLimit = read(.drainsToLimit, base.drainsToLimit)
         pausesChargingAsleep = read(.pausesChargingAsleep, base.pausesChargingAsleep)
         pausesChargingWithoutApp = read(.pausesChargingWithoutApp, base.pausesChargingWithoutApp)
+        topUpAutoCancelHours = min(24, max(0, read(.topUpAutoCancelHours, base.topUpAutoCancelHours)))
+        afterMacOSCalibration = read(.afterMacOSCalibration, base.afterMacOSCalibration)
+        calibrationSnoozedUntil = read(.calibrationSnoozedUntil, base.calibrationSnoozedUntil)
         helperAdopted = read(.helperAdopted, base.helperAdopted)
     }
 
@@ -103,6 +159,15 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
         case .belowLevel: return onBattery && percentage > 0 && percentage <= lowPowerLevel
         }
     }
+
+    /// Whether High Power Mode should be on now, or nil when the app leaves it alone.
+    public func wantsHighPower(onBattery: Bool) -> Bool? {
+        switch highPower {
+        case .unmanaged: return nil
+        case .always: return true
+        case .onAdapter: return !onBattery
+        }
+    }
 }
 
 /// Turns readings into alerts that fire once, when something starts being true.
@@ -111,18 +176,52 @@ public struct AlertTracker: Sendable {
     public static let hotC = 40.0
     private var active: Set<AlertKind> = []
     private var isFirst = true
+    private var lastCalibrationDate: Date?
 
     public init() {}
 
     public mutating func update(snapshot: BatterySnapshot, limit: Int) -> [AlertKind] {
+        update(
+            snapshot: snapshot,
+            limit: limit,
+            decision: nil,
+            lowLevel: Self.lowLevel,
+            hotC: Self.hotC,
+            isSlowCharger: false,
+            calibrationCompletedDate: nil,
+            calibrationSnoozed: false
+        )
+    }
+
+    public mutating func update(
+        snapshot: BatterySnapshot,
+        limit: Int,
+        decision: PolicyDecision?,
+        lowLevel: Int,
+        hotC: Double,
+        isSlowCharger: Bool,
+        calibrationCompletedDate: Date?,
+        calibrationSnoozed: Bool
+    ) -> [AlertKind] {
         guard snapshot.percentage > 0 else { return [] }
         var now: Set<AlertKind> = []
         // Falling a little below the limit and back is not news.
         let floor = active.contains(.limitReached) ? limit - 3 : limit
         if snapshot.externalConnected, snapshot.percentage >= floor { now.insert(.limitReached) }
-        if !snapshot.externalConnected, snapshot.percentage <= Self.lowLevel { now.insert(.lowBattery) }
-        if snapshot.temperatureC >= (active.contains(.hot) ? Self.hotC - 2 : Self.hotC) { now.insert(.hot) }
-        let started = AlertKind.allCases.filter { now.contains($0) && !active.contains($0) }
+        if !snapshot.externalConnected, snapshot.percentage <= lowLevel { now.insert(.lowBattery) }
+        if snapshot.temperatureC >= (active.contains(.hot) ? hotC - 2 : hotC) { now.insert(.hot) }
+        if decision?.phase == .thermalPaused { now.insert(.thermalPaused) }
+        if decision?.phase == .topUpFull { now.insert(.topUpComplete) }
+        if decision?.calibrationDue == true && !calibrationSnoozed { now.insert(.calibrationDue) }
+        if isSlowCharger { now.insert(.slowCharger) }
+
+        var started = AlertKind.allCases.filter { now.contains($0) && !active.contains($0) }
+        if let completed = calibrationCompletedDate {
+            if !isFirst && completed != lastCalibrationDate {
+                started.append(.calibrationComplete)
+            }
+            lastCalibrationDate = completed
+        }
         active = now
         // What was already true at launch is not news either.
         defer { isFirst = false }

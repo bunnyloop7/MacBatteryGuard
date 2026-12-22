@@ -1,5 +1,19 @@
 import Foundation
 
+public enum EnergyThreshold: String, Codable, Sendable, CaseIterable {
+    case low
+    case medium
+    case high
+
+    public var minimumImpact: Double {
+        switch self {
+        case .low: return 5.0
+        case .medium: return 15.0
+        case .high: return 30.0
+        }
+    }
+}
+
 /// Energy use per app, taken from the system's `top`, which needs no administrator rights.
 public struct EnergyUse: Sendable, Equatable, Identifiable {
     /// The app's folder, or the program's path when it is not part of an app.
@@ -8,6 +22,7 @@ public struct EnergyUse: Sendable, Equatable, Identifiable {
     public let impact: Double
 
     public var id: String { path }
+    public var isAppBundle: Bool { path.hasSuffix(".app") }
 
     /// Below this an app does not noticeably shorten battery life.
     public static let significant = 15.0

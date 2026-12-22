@@ -258,6 +258,10 @@ enum SelfTestRunner {
         // 15. Newer settings, alerts, schedules, links, history and energy figures
         checkExtras(check)
 
+        // 16. Premium feature additions: Top Up auto-cancel, After macOS Calibration, High Power Mode,
+        // health history & CSV, rolling power averages, extended alerts & links, conflict list
+        checkPremiumAdditions(check)
+
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
     }
@@ -610,6 +614,220 @@ enum SelfTestRunner {
                 ]) == ["Battery Toolkit", "battery"],
             "Power flow, time to the limit, macOS charging past the limit and more battery apps are recognized",
             "\(String(describing: charging.systemPowerW)) \(String(describing: charging.minutesToReach(80)))"
+        )
+    }
+
+    private static func checkPremiumAdditions(_ check: (Bool, String, String) -> Void) {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // 1. Top Up auto-cancel after N hours (both Helper engine and Native TopUpSession)
+        var autoCancelSettings = AppSettings()
+        autoCancelSettings.extra.topUpAutoCancelHours = 2
+        var topUpEngine = BatteryPolicyEngine()
+        topUpEngine.startTopUp()
+        let dFull = topUpEngine.evaluate(
+            snapshot: makeSnapshot(pct: 100, charging: false, full: true),
+            settings: autoCancelSettings, capabilities: SimulatedMac.caps, now: now
+        )
+        let dStill = topUpEngine.evaluate(
+            snapshot: makeSnapshot(pct: 100, charging: false, full: true),
+            settings: autoCancelSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(3600)
+        )
+        let dExpired = topUpEngine.evaluate(
+            snapshot: makeSnapshot(pct: 100, charging: false, full: true),
+            settings: autoCancelSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(2 * 3600)
+        )
+        let nativeNoLimit = NativeLimitState(target: 80, isEnforced: false)
+        let s0 = TopUpSession(restoreLimit: 80)
+        let step1 = s0.next(snapshot: makeSnapshot(pct: 100, charging: false, full: true), limit: nativeNoLimit, autoCancelHours: 2, now: now)
+        var step2: TopUpSession.Step?
+        if case .keep(let s1) = step1 {
+            step2 = s1.next(snapshot: makeSnapshot(pct: 100, charging: false, full: true), limit: nativeNoLimit, autoCancelHours: 2, now: now.addingTimeInterval(2 * 3600))
+        }
+        check(
+            dFull.phase == .topUpFull && dStill.phase == .topUpFull && dExpired.phase == .holdingAtLimit
+                && !dExpired.topUpActive && step2 == .restore(80),
+            "Top Up auto-cancels after configured hours at 100% (Helper & Native)",
+            "\(dFull.phase) \(dStill.phase) \(dExpired.phase) \(String(describing: step2))"
+        )
+
+        // 2. After macOS Calibration actions (sustained >=60s past enforced limit <100; ignores Top Up & limit drops)
+        var holdAfter = AppSettings()
+        holdAfter.extra.afterMacOSCalibration = .holdWithoutDischarge
+        var holdEngine = BatteryPolicyEngine()
+        _ = holdEngine.evaluate(snapshot: makeSnapshot(pct: 85, charging: true), settings: holdAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now)
+        let tooEarly = holdEngine.isMacOSCalibrating
+        _ = holdEngine.evaluate(snapshot: makeSnapshot(pct: 90, charging: true), settings: holdAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now.addingTimeInterval(65))
+        let detected = holdEngine.isMacOSCalibrating
+        let afterHold = holdEngine.evaluate(snapshot: makeSnapshot(pct: 100, charging: false, full: true), settings: holdAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now.addingTimeInterval(600))
+
+        var contAfter = AppSettings()
+        contAfter.extra.afterMacOSCalibration = .continueCalibration
+        var contEngine = BatteryPolicyEngine()
+        _ = contEngine.evaluate(snapshot: makeSnapshot(pct: 85, charging: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now)
+        _ = contEngine.evaluate(snapshot: makeSnapshot(pct: 92, charging: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now.addingTimeInterval(65))
+        let afterCont = contEngine.evaluate(snapshot: makeSnapshot(pct: 100, charging: false, full: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now.addingTimeInterval(600))
+
+        // Must NOT false-trigger when Top Up was cancelled at 98% or observed limit is 100%
+        var falseEngine = BatteryPolicyEngine()
+        falseEngine.startTopUp()
+        _ = falseEngine.evaluate(snapshot: makeSnapshot(pct: 98, charging: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 100, now: now)
+        falseEngine.cancelTopUp()
+        _ = falseEngine.evaluate(snapshot: makeSnapshot(pct: 99, charging: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 100, now: now.addingTimeInterval(10))
+        let afterCancelledTopUp = falseEngine.evaluate(snapshot: makeSnapshot(pct: 100, charging: false, full: true), settings: contAfter, capabilities: SimulatedMac.caps, observedMacOSLimit: 80, now: now.addingTimeInterval(20))
+
+        check(
+            !tooEarly && detected && afterHold.phase == .paused && holdEngine.holdTarget == 100 && holdEngine.lastCalibrationCompletedDate != nil
+                && afterCont.phase == .calibrating && afterCont.calibrationStage == .dischargingTo15 && contEngine.calibrationStartedAt != nil
+                && afterCancelledTopUp.calibrationStage == .idle,
+            "After macOS Calibration requires sustained override past enforced limit and avoids Top Up false triggers",
+            "\(tooEarly) \(detected) \(afterHold.phase) \(afterCont.phase) \(afterCancelledTopUp.calibrationStage)"
+        )
+
+        // 3. High Power Mode capabilities and rules
+        let caps = PowerModeCapabilities(capOutput: "Capabilities for AC Power:\n lowpowermode\n highpowermode\n")
+        let pmState = PowerModeState(battery: 0, adapter: 0)
+        var pmExtra = ExtraSettings()
+        pmExtra.highPower = .onAdapter
+        let hpChanges = pmState.changes(for: pmExtra, percentage: 80, supportsHighPower: caps.supportsHighPower)
+        pmExtra.lowPower = .onBattery
+        let comboChanges = pmState.changes(for: pmExtra, percentage: 80, supportsHighPower: caps.supportsHighPower)
+        let pmBatHigh = PowerModeState(battery: 2, adapter: 2)
+        pmExtra.lowPower = .unmanaged
+        let resetBatHigh = pmBatHigh.changes(for: pmExtra, percentage: 80, supportsHighPower: true)
+        check(
+            caps.supportsLowPower && caps.supportsHighPower
+                && hpChanges == [["-c", "powermode", "2"]]
+                && comboChanges == [["-b", "lowpowermode", "1"], ["-c", "powermode", "2"]]
+                && resetBatHigh == [["-b", "powermode", "0"]],
+            "High Power Mode rules combine cleanly with Low Power Mode and reset battery high-power when onAdapter",
+            "\(hpChanges) \(comboChanges) \(resetBatHigh)"
+        )
+
+        // 4. Extended URL links
+        func parse(_ text: String) -> AutomationAction? {
+            URL(string: "macbatteryguard://" + text).flatMap { AutomationAction(url: $0) }
+        }
+        check(
+            parse("auto") == .autoOptimal
+                && parse("highpower/on") == .highPower(true)
+                && parse("highpower/off") == .highPower(false)
+                && parse("powermode/auto") == .powerMode(.automatic)
+                && parse("powermode/low") == .powerMode(.lowPower)
+                && parse("powermode/high") == .powerMode(.highPower)
+                && parse("sailing/on") == .sailing(true)
+                && parse("sailing/off") == .sailing(false)
+                && parse("heat/off") == nil
+                && parse("powermode/turbo") == nil,
+            "Extended URL links parse power mode, sailing, and auto-optimal while blocking heat/off",
+            ""
+        )
+
+        // 5. Health history, lifetime stats, backward-compatible decode, and CSV export
+        var history = BatteryHistory()
+        let day1 = makeSnapshot(pct: 80, charging: true, ac: true, tempC: 35.0)
+        let day2Snap = BatterySnapshot(
+            percentage: 75, isCharging: false, externalConnected: false, fullyCharged: false,
+            temperatureC: 28.0, voltageV: 12.2, amperageA: -1.5, powerW: -18.3, adapterWatts: 0,
+            cycleCount: 40, healthPercent: 96.5, designCapacityMAh: 6249, maxCapacityMAh: 6030,
+            rawMaxCapacityMAh: 5900, designCycleCount: 1000, systemLoadW: 18.3
+        )
+        _ = history.record(day1, now: now)
+        _ = history.record(day2Snap, now: now.addingTimeInterval(86_400))
+        let csv = history.exportCSV()
+        let oldHistoryJSON = #"{"samples":[]}"#
+        let decodedOldHistory = try? JSONDecoder().decode(BatteryHistory.self, from: Data(oldHistoryJSON.utf8))
+        check(
+            history.healthRecords.count == 2
+                && history.stats.minTemperatureC == 28.0 && history.stats.maxTemperatureC == 35.0
+                && history.stats.maxDischargePowerW == 18.3
+                && csv.contains("section,timestamp") && csv.contains("telemetry,") && csv.contains("health,")
+                && decodedOldHistory != nil && day2Snap.rawHealthPercent == 94.4,
+            "BatteryHistory records daily health, lifetime extremes, CSV export, and decodes legacy files",
+            "\(history.healthRecords.count) \(String(describing: history.stats)) \(String(describing: day2Snap.rawHealthPercent))"
+        )
+
+        // 6. Rolling power average
+        var avg = PowerRollingAverage()
+        let s10 = BatterySnapshot(
+            percentage: 50, isCharging: false, externalConnected: false, fullyCharged: false,
+            temperatureC: 30, voltageV: 12.0, amperageA: -1.0, powerW: -12.0, adapterWatts: 0,
+            cycleCount: 10, healthPercent: 100, designCapacityMAh: 6000, maxCapacityMAh: 6000
+        )
+        let s20 = BatterySnapshot(
+            percentage: 50, isCharging: false, externalConnected: false, fullyCharged: false,
+            temperatureC: 30, voltageV: 12.0, amperageA: -2.0, powerW: -24.0, adapterWatts: 0,
+            cycleCount: 10, healthPercent: 100, designCapacityMAh: 6000, maxCapacityMAh: 6000
+        )
+        avg.record(s10, now: now)
+        avg.record(s20, now: now.addingTimeInterval(60))
+        let avgSys = avg.averageSystemPowerW(minutes: 5, now: now.addingTimeInterval(60))
+        let estMins = avg.estimatedMinutesToEmpty(snapshot: s20, minutes: 5, now: now.addingTimeInterval(60))
+        // 50% of 6Ah * 12V = 36Wh / 18W = 2h = 120 mins
+        check(
+            avgSys == 18.0 && estMins == 120,
+            "Rolling power average computes 5-minute mean wattage and battery time remaining",
+            "\(String(describing: avgSys)) \(String(describing: estMins))"
+        )
+
+        // 7. Extended AlertTracker + Energiza conflict detection + resilient ExtraSettings decoding
+        var tracker = AlertTracker()
+        let calDueDecision = PolicyDecision(
+            phase: .thermalPaused, action: .inhibitCharging, magSafeLED: .green, reason: "",
+            calibrationStage: .idle, topUpActive: false, calibrationDue: true
+        )
+        _ = tracker.update(
+            snapshot: makeSnapshot(pct: 70, tempC: 30), limit: 80, decision: nil,
+            lowLevel: 25, hotC: 38, isSlowCharger: false, calibrationCompletedDate: nil, calibrationSnoozed: false
+        )
+        let triggered = tracker.update(
+            snapshot: makeSnapshot(pct: 70, tempC: 39), limit: 80, decision: calDueDecision,
+            lowLevel: 25, hotC: 38, isSlowCharger: true, calibrationCompletedDate: now.addingTimeInterval(100), calibrationSnoozed: false
+        )
+        let conflicts = ConflictDetector.detectRunningConflicts(in: [
+            "/Applications/Energiza Pro.app/Contents/MacOS/Energiza Pro",
+            "/Library/PrivilegedHelperTools/com.appgineers.energiza.helper",
+            "/Applications/Charge Limiter.app/Contents/MacOS/Charge Limiter"
+        ])
+        let futureSettingsJSON = #"{"alerts":["hot","futureUnknownAlert"],"lowBatteryAlertLevel":99,"hotAlertC":10,"topUpAutoCancelHours":100}"#
+        let decodedFuture = try? JSONDecoder().decode(ExtraSettings.self, from: Data(futureSettingsJSON.utf8))
+        check(
+            triggered.contains(.hot) && triggered.contains(.thermalPaused) && triggered.contains(.calibrationDue)
+                && triggered.contains(.slowCharger) && triggered.contains(.calibrationComplete)
+                && conflicts == ["Charge Limiter", "Energiza", "Energiza Pro"]
+                && decodedFuture?.alerts == [.hot] && decodedFuture?.lowBatteryAlertLevel == 50
+                && decodedFuture?.hotAlertC == 33.0 && decodedFuture?.topUpAutoCancelHours == 24,
+            "Extended alerts (including first calibration), Energiza conflicts, and resilient ExtraSettings work",
+            "\(triggered) \(conflicts) \(String(describing: decodedFuture?.alerts))"
+        )
+
+        // 8. Non-5% limit fallback in ChargeLimitKeeper, 100% history write throttling, legacy 0.1.x decode, sanitize
+        var snapKeeper = ChargeLimitKeeper()
+        let stuckAt85 = NativeLimitState(target: 85, isEnforced: true)
+        var snappedTarget: Int?
+        for step in 0..<5 {
+            if let write = snapKeeper.next(desired: 83, current: stuckAt85, now: now.addingTimeInterval(Double(step) * 5)) {
+                snappedTarget = write
+            }
+        }
+        var throttleHist = BatteryHistory()
+        let first100 = throttleHist.record(makeSnapshot(pct: 100, charging: false, full: true), now: now)
+        let fiveSecLater100 = throttleHist.record(makeSnapshot(pct: 100, charging: false, full: true), now: now.addingTimeInterval(5))
+        let legacy010 = #"{"mode":"autoOptimal","manualUpperLimit":80,"manualSailingEnabled":true,"manualSailingLower":70,"manualThermalGuardEnabled":true,"manualThermalPauseC":36,"manualThermalResumeC":33,"manualCalibrationIntervalDays":30,"manualAutoCalibrationEnabled":false,"magSafeLEDSync":true,"agentAwake":{"enabled":true,"watchedProcesses":["codex"],"graceSeconds":10}}"#
+        let decodedLegacy = try? JSONDecoder().decode(AppSettings.self, from: Data(legacy010.utf8))
+        var wild = AppSettings(mode: .manual)
+        wild.manualUpperLimit = 10
+        wild.manualThermalPauseC = 99
+        wild.manualThermalResumeC = 99
+        wild.extra.topUpAutoCancelHours = 999
+        wild.sanitize()
+        check(
+            snappedTarget == 80 && first100 && !fiveSecLater100
+                && decodedLegacy?.mode == .autoOptimal && decodedLegacy?.extra.keepsAwakeWhileDischarging == false
+                && wild.manualUpperLimit == 50 && wild.manualThermalPauseC == 45.0 && wild.manualThermalResumeC == 44.0
+                && wild.extra.topUpAutoCancelHours == 24,
+            "ChargeLimitKeeper snaps refused non-5% limit down to 5%, history throttles 100% writes, 0.1.x JSON decodes, and sanitize clamps",
+            "\(String(describing: snappedTarget)) \(first100) \(fiveSecLater100) \(wild.manualUpperLimit)"
         )
     }
 

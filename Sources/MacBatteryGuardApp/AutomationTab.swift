@@ -2,19 +2,61 @@ import AppKit
 import MacBatteryGuardCore
 import SwiftUI
 
+private enum ActionKind: String, CaseIterable {
+    case setLimit = "충전 제한 설정"
+    case autoOptimal = "오토 수명 최적화"
+    case topUp = "Top Up (100%)"
+    case normalCharging = "평소 충전으로 돌아가기"
+    case pauseCharging = "충전 일시정지"
+    case discharge = "정한 잔량까지 방전"
+    case calibrate = "보정 시작"
+    case powerMode = "전원 모드 변경"
+    case sailing = "Sailing 전환"
+    case keepAwake = "절전 방지 시작"
+    case allowSleep = "절전 방지 끄기"
+
+    var needsHelper: Bool {
+        switch self {
+        case .pauseCharging, .discharge, .calibrate, .powerMode, .sailing: return true
+        default: return false
+        }
+    }
+
+    init(from action: AutomationAction) {
+        switch action {
+        case .setLimit: self = .setLimit
+        case .autoOptimal: self = .autoOptimal
+        case .topUp: self = .topUp
+        case .normalCharging: self = .normalCharging
+        case .pauseCharging: self = .pauseCharging
+        case .discharge: self = .discharge
+        case .calibrate: self = .calibrate
+        case .lowPower, .highPower, .powerMode: self = .powerMode
+        case .sailing: self = .sailing
+        case .keepAwake: self = .keepAwake
+        case .allowSleep: self = .allowSleep
+        }
+    }
+}
+
 struct AutomationTab: View {
     @ObservedObject var vm: AppViewModel
     private let draftState = State(initialValue: ScheduleRule(action: .topUp, hour: 7, minute: 0))
-    private let isAddingState = State(initialValue: false)
+    private let editingIDState = State(initialValue: UUID?.none)
+    private let isEditorOpenState = State(initialValue: false)
     private let copiedLinkState = State(initialValue: String?.none)
 
     private var draft: ScheduleRule {
         get { draftState.wrappedValue }
         nonmutating set { draftState.wrappedValue = newValue }
     }
-    private var isAdding: Bool {
-        get { isAddingState.wrappedValue }
-        nonmutating set { isAddingState.wrappedValue = newValue }
+    private var editingID: UUID? {
+        get { editingIDState.wrappedValue }
+        nonmutating set { editingIDState.wrappedValue = newValue }
+    }
+    private var isEditorOpen: Bool {
+        get { isEditorOpenState.wrappedValue }
+        nonmutating set { isEditorOpenState.wrappedValue = newValue }
     }
     private var copiedLink: String? {
         get { copiedLinkState.wrappedValue }
@@ -22,22 +64,17 @@ struct AutomationTab: View {
     }
 
     private static let dayNames = ["일", "월", "화", "수", "목", "금", "토"]
-    private static let actions: [AutomationAction] = [
-        .setLimit(80), .setLimit(85), .setLimit(90), .setLimit(100), .topUp, .normalCharging,
-        .keepAwake(hours: 3), .keepAwake(hours: 8), .allowSleep,
-        .setLimit(60), .setLimit(70), .pauseCharging, .discharge(80), .discharge(60), .discharge(40), .calibrate,
-        .lowPower(true), .lowPower(false)
-    ]
     private static let links: [(String, String)] = [
-        ("충전 제한 85%", "limit/85"), ("Top Up", "topup"), ("평소 충전", "normal"),
-        ("3시간 절전 방지", "awake/3"), ("계속 절전 방지", "awake"), ("절전 방지 끄기", "awake/off"),
-        ("충전 일시정지", "pause"), ("60%까지 방전", "discharge/60"), ("보정", "calibrate"),
-        ("저전력 모드 켜기", "lowpower/on")
+        ("충전 제한 80%", "limit/80"), ("오토 최적화", "auto"), ("Top Up (100%)", "topup"),
+        ("평소 충전", "normal"), ("충전 일시정지", "pause"), ("60%까지 방전", "discharge/60"),
+        ("보정 시작", "calibrate"), ("저전력 모드 켜기", "lowpower/on"), ("고성능 모드 켜기", "highpower/on"),
+        ("전원 모드 자동", "powermode/auto"), ("Sailing 켜기", "sailing/on"),
+        ("3시간 절전 방지", "awake/3"), ("계속 절전 방지", "awake"), ("절전 방지 끄기", "awake/off")
     ]
 
     var body: some View {
         scheduleSection
-        lowPowerSection
+        powerModeSection
         shortcutsSection
     }
 
@@ -49,13 +86,42 @@ struct AutomationTab: View {
                 Text("예약")
                     .font(.caption.weight(.semibold))
                 Spacer()
-                Button(isAdding ? "취소" : "추가") { isAdding.toggle() }
-                    .controlSize(.small)
+                Menu("템플릿") {
+                    Button("출근 전 Top Up (평일 07:00)") {
+                        addTemplate(ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: Set(2...6)))
+                    }
+                    Button("야간 80% 수명 보호 (매일 23:00)") {
+                        addTemplate(ScheduleRule(action: .setLimit(80), hour: 23, minute: 0, weekdays: Set(1...7)))
+                    }
+                    if vm.helperConnected {
+                        Button("주말 배터리 보정 (일 10:00)") {
+                            addTemplate(ScheduleRule(action: .calibrate, hour: 10, minute: 0, weekdays: [1]))
+                        }
+                        if vm.powerCapabilities.supportsHighPower {
+                            Button("작업 시간 고성능 (평일 09:00)") {
+                                addTemplate(ScheduleRule(action: .powerMode(.highPower), hour: 9, minute: 0, weekdays: Set(2...6)))
+                            }
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+                Button(isEditorOpen ? "취소" : "추가") {
+                    if isEditorOpen {
+                        isEditorOpen = false
+                        editingID = nil
+                    } else {
+                        editingID = nil
+                        draft = ScheduleRule(action: .topUp, hour: 7, minute: 0)
+                        isEditorOpen = true
+                    }
+                }
+                .controlSize(.small)
             }
-            if isAdding { editor }
+            if isEditorOpen { editor }
             let rules = vm.settings.extra.schedule
-            if rules.isEmpty && !isAdding {
-                Note("정한 요일과 시각에 충전 제한, Top Up, 절전 방지 등을 자동으로 실행합니다.")
+            if rules.isEmpty && !isEditorOpen {
+                Note("정한 요일과 시각에 충전 제한, Top Up, 절전 방지, 전원 모드 전환 등을 자동으로 실행합니다.")
             }
             ForEach(rules) { rule in ruleRow(rule) }
             if !rules.isEmpty {
@@ -64,13 +130,24 @@ struct AutomationTab: View {
         }
     }
 
+    private func addTemplate(_ rule: ScheduleRule) {
+        vm.settings.extra.schedule.append(rule)
+        vm.persistAndSyncSettings()
+    }
+
     private var editor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("동작", selection: draftState.projectedValue.action) {
-                ForEach(Self.actions.filter { vm.helperConnected || !$0.needsHelper }, id: \.self) {
-                    Text($0.title).tag($0)
-                }
+        let kind = ActionKind(from: draft.action)
+        let availableKinds = ActionKind.allCases.filter { vm.helperConnected || !$0.needsHelper }
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("동작", selection: Binding(
+                get: { kind },
+                set: { newKind in draft.action = defaultAction(for: newKind) }
+            )) {
+                ForEach(availableKinds, id: \.self) { Text($0.rawValue).tag($0) }
             }
+
+            actionParametersView
+
             DatePicker("시각", selection: Binding(
                 get: { Calendar.current.date(bySettingHour: draft.hour, minute: draft.minute, second: 0, of: Date()) ?? Date() },
                 set: {
@@ -93,12 +170,20 @@ struct AutomationTab: View {
             HStack {
                 Note(draft.weekdays.isEmpty ? "요일을 고르지 않으면 한 번만 실행합니다." : "")
                 Spacer()
-                Button("저장") {
-                    var rule = draft
-                    rule.id = UUID()
-                    vm.settings.extra.schedule.append(rule)
+                Button(editingID == nil ? "저장" : "수정 완료") {
+                    if let id = editingID,
+                       let index = vm.settings.extra.schedule.firstIndex(where: { $0.id == id }) {
+                        var updated = draft
+                        updated.id = id
+                        vm.settings.extra.schedule[index] = updated
+                    } else {
+                        var rule = draft
+                        rule.id = UUID()
+                        vm.settings.extra.schedule.append(rule)
+                    }
                     vm.persistAndSyncSettings()
-                    isAdding = false
+                    isEditorOpen = false
+                    editingID = nil
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -106,10 +191,109 @@ struct AutomationTab: View {
         }
         .font(.caption)
         .controlSize(.small)
+        .padding(8)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var actionParametersView: some View {
+        switch draft.action {
+        case .setLimit(let percent):
+            let minLimit = vm.helperConnected ? 50 : 80
+            let step = vm.helperConnected ? 1.0 : 5.0
+            HStack {
+                Text("상한: \(percent)%").monospacedDigit()
+                Slider(
+                    value: Binding(
+                        get: { Double(max(minLimit, percent)) },
+                        set: { draft.action = .setLimit(Int($0)) }
+                    ),
+                    in: Double(minLimit)...100, step: step
+                )
+            }
+        case .discharge(let percent):
+            HStack {
+                Text("목표: \(percent)%").monospacedDigit()
+                Slider(
+                    value: Binding(
+                        get: { Double(percent) },
+                        set: { draft.action = .discharge(Int($0)) }
+                    ),
+                    in: 20...95, step: 5
+                )
+            }
+        case .keepAwake(let hours):
+            Picker("유지 시간", selection: Binding(
+                get: { hours ?? 0 },
+                set: { draft.action = .keepAwake(hours: $0 == 0 ? nil : $0) }
+            )) {
+                Text("계속").tag(0)
+                ForEach(Array(AwakeSession.hourRange), id: \.self) { Text("\($0)시간").tag($0) }
+            }
+        case .powerMode(let level):
+            Picker("모드", selection: Binding(
+                get: { level },
+                set: { draft.action = .powerMode($0) }
+            )) {
+                Text("자동").tag(PowerModeLevel.automatic)
+                Text("저전력").tag(PowerModeLevel.lowPower)
+                if vm.powerCapabilities.supportsHighPower {
+                    Text("고성능").tag(PowerModeLevel.highPower)
+                }
+            }
+        case .lowPower(let on):
+            Picker("모드", selection: Binding(
+                get: { on ? PowerModeLevel.lowPower : PowerModeLevel.automatic },
+                set: { draft.action = .powerMode($0) }
+            )) {
+                Text("자동").tag(PowerModeLevel.automatic)
+                Text("저전력").tag(PowerModeLevel.lowPower)
+                if vm.powerCapabilities.supportsHighPower {
+                    Text("고성능").tag(PowerModeLevel.highPower)
+                }
+            }
+        case .highPower(let on):
+            Picker("모드", selection: Binding(
+                get: { on ? PowerModeLevel.highPower : PowerModeLevel.automatic },
+                set: { draft.action = .powerMode($0) }
+            )) {
+                Text("자동").tag(PowerModeLevel.automatic)
+                Text("저전력").tag(PowerModeLevel.lowPower)
+                if vm.powerCapabilities.supportsHighPower {
+                    Text("고성능").tag(PowerModeLevel.highPower)
+                }
+            }
+        case .sailing(let on):
+            Toggle("Sailing 켜기", isOn: Binding(get: { on }, set: { draft.action = .sailing($0) }))
+        default:
+            EmptyView()
+        }
+    }
+
+    private func defaultAction(for kind: ActionKind) -> AutomationAction {
+        switch kind {
+        case .setLimit: return .setLimit(80)
+        case .autoOptimal: return .autoOptimal
+        case .topUp: return .topUp
+        case .normalCharging: return .normalCharging
+        case .pauseCharging: return .pauseCharging
+        case .discharge: return .discharge(60)
+        case .calibrate: return .calibrate
+        case .powerMode: return .powerMode(.lowPower)
+        case .sailing: return .sailing(true)
+        case .keepAwake: return .keepAwake(hours: 3)
+        case .allowSleep: return .allowSleep
+        }
     }
 
     private func ruleRow(_ rule: ScheduleRule) -> some View {
-        HStack {
+        let nextText = rule.nextRun(after: Date()).map { next -> String in
+            let rel = Calendar.current.isDateInToday(next) ? "오늘"
+                : Calendar.current.isDateInTomorrow(next) ? "내일"
+                : next.formatted(.dateTime.month().day().weekday(.abbreviated))
+            return "다음: \(rel) \(next.formatted(date: .omitted, time: .shortened))"
+        }
+        return HStack {
             Toggle(isOn: Binding(
                 get: { rule.isOn },
                 set: { on in update(rule) { $0.isOn = on } }
@@ -117,11 +301,25 @@ struct AutomationTab: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(rule.action.title)
                         .font(.caption)
-                    Note("\(days(rule.weekdays)) \(String(format: "%02d:%02d", rule.hour, rule.minute))")
+                    Note("\(days(rule.weekdays)) \(String(format: "%02d:%02d", rule.hour, rule.minute))"
+                        + (nextText.map { " · \($0)" } ?? ""))
                 }
             }
             Spacer()
             Button {
+                editingID = rule.id
+                draft = rule
+                isEditorOpen = true
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.borderless)
+            .help("예약 수정")
+            Button {
+                if editingID == rule.id {
+                    editingID = nil
+                    isEditorOpen = false
+                }
                 vm.settings.extra.schedule.removeAll { $0.id == rule.id }
                 vm.persistAndSyncSettings()
             } label: {
@@ -148,13 +346,29 @@ struct AutomationTab: View {
         }
     }
 
-    // MARK: - Low Power Mode
+    // MARK: - Power Mode
 
-    private var lowPowerSection: some View {
+    private var powerModeSection: some View {
         Card {
-            Text("저전력 모드 자동 전환")
-                .font(.caption.weight(.semibold))
-            Picker("켜는 때", selection: vm.binding(\.extra.lowPower)) {
+            HStack {
+                Text("전원 모드 제어")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("현재: \(vm.activePowerMode.title)")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 6) {
+                powerModeButton(.lowPower)
+                powerModeButton(.automatic)
+                if vm.powerCapabilities.supportsHighPower {
+                    powerModeButton(.highPower)
+                }
+            }
+            .disabled(!vm.helperConnected)
+
+            Picker("저전력 자동 전환", selection: vm.binding(\.extra.lowPower)) {
                 Text("관리 안 함").tag(LowPowerRule.unmanaged)
                 Text("항상").tag(LowPowerRule.always)
                 Text("배터리 사용 중").tag(LowPowerRule.onBattery)
@@ -162,41 +376,70 @@ struct AutomationTab: View {
                 Text("배터리가 낮을 때").tag(LowPowerRule.belowLevel)
             }
             if vm.settings.extra.lowPower == .belowLevel {
-                Picker("잔량", selection: vm.binding(\.extra.lowPowerLevel)) {
+                Picker("저전력 기준 잔량", selection: vm.binding(\.extra.lowPowerLevel)) {
                     ForEach([10, 20, 30, 40, 50, 60], id: \.self) { Text("\($0)% 이하").tag($0) }
                 }
             }
-            if !vm.helperConnected { Note("확장 제어(Helper)를 설치하면 쓸 수 있습니다. 설정 탭을 봐 주세요.") }
+            if vm.powerCapabilities.supportsHighPower {
+                Picker("고성능 자동 전환", selection: vm.binding(\.extra.highPower)) {
+                    Text("관리 안 함").tag(HighPowerRule.unmanaged)
+                    Text("충전기 연결 중").tag(HighPowerRule.onAdapter)
+                    Text("항상").tag(HighPowerRule.always)
+                }
+            }
+            if !vm.helperConnected { Note("확장 제어(Helper)를 설치하면 전원 모드를 직접 바꾸거나 자동 전환할 수 있습니다.") }
         }
         .font(.caption)
         .controlSize(.small)
         .disabled(!vm.helperConnected)
     }
 
+    private func powerModeButton(_ level: PowerModeLevel) -> some View {
+        let active = vm.activePowerMode == level
+        return Button(level.title) {
+            vm.setPowerMode(level)
+        }
+        .buttonStyle(.bordered)
+        .tint(active ? (level == .lowPower ? .orange : level == .highPower ? .purple : .green) : .secondary)
+        .frame(maxWidth: .infinity)
+    }
+
     // MARK: - Shortcuts
 
     private var shortcutsSection: some View {
         Card {
-            Text("단축어 연결")
+            Text("단축어 연결 (URL)")
                 .font(.caption.weight(.semibold))
-            Note("단축어 앱에서 'URL 열기' 동작에 아래 주소를 넣으면 됩니다. 단축어 자동화의 시간·장소·충전기 연결 조건과 함께 쓸 수 있습니다. 눌러서 복사하세요.")
+            Note("단축어 앱의 'URL 열기' 동작에 주소를 넣으면 시간·장소·Wi-Fi·집중모드 자동화와 연동됩니다. 주소를 눌러 복사하거나 오른쪽 버튼으로 바로 실행할 수 있습니다.")
             ForEach(Self.links, id: \.1) { name, path in
                 let link = "macbatteryguard://\(path)"
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link, forType: .string)
-                    copiedLink = link
-                } label: {
-                    HStack {
-                        Text(name)
-                        Spacer()
-                        Text(copiedLink == link ? "복사됨" : link)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(link, forType: .string)
+                        copiedLink = link
+                    } label: {
+                        HStack {
+                            Text(name)
+                            Spacer()
+                            Text(copiedLink == link ? "복사됨" : link)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    Button {
+                        if let url = URL(string: link) { vm.open(url) }
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("지금 실행")
                 }
-                .buttonStyle(.plain)
                 .font(.caption)
             }
         }

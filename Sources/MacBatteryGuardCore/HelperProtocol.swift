@@ -6,7 +6,7 @@ public enum HelperConstants {
     public static let daemonSettingsPath = "/Library/Application Support/MacBatteryGuard/settings.json"
     public static let launchDaemonLabel = "com.bunnyloop7.macbatteryguardd"
     /// Raised whenever app and helper would misunderstand each other, so the app can ask for a reinstall.
-    public static let protocolVersion = 2
+    public static let protocolVersion = 3
 }
 
 public enum HelperCommand: Codable, Sendable {
@@ -21,6 +21,7 @@ public enum HelperCommand: Codable, Sendable {
     case hold(Int)
     case resumeCharging
     case setLowPower(Bool)
+    case setPowerMode(PowerModeLevel)
     case restoreDefault
 }
 
@@ -36,6 +37,10 @@ public struct DaemonStatusPayload: Codable, Sendable {
     public let protocolVersion: Int
     /// False once macOS refused a limit below 80%.
     public let acceptsLowLimits: Bool
+    public let powerMode: PowerModeState?
+    public let powerCapabilities: PowerModeCapabilities?
+    public let calibrationStartedAt: Date?
+    public let isMacOSCalibrating: Bool
 
     public init(
         daemonVersion: String,
@@ -46,7 +51,11 @@ public struct DaemonStatusPayload: Codable, Sendable {
         settings: AppSettings,
         conflicts: [String],
         lastHardwareError: String?,
-        acceptsLowLimits: Bool = true
+        acceptsLowLimits: Bool = true,
+        powerMode: PowerModeState? = nil,
+        powerCapabilities: PowerModeCapabilities? = nil,
+        calibrationStartedAt: Date? = nil,
+        isMacOSCalibrating: Bool = false
     ) {
         self.daemonVersion = daemonVersion
         self.isRunningAsRoot = isRunningAsRoot
@@ -58,6 +67,10 @@ public struct DaemonStatusPayload: Codable, Sendable {
         self.lastHardwareError = lastHardwareError
         self.protocolVersion = HelperConstants.protocolVersion
         self.acceptsLowLimits = acceptsLowLimits
+        self.powerMode = powerMode
+        self.powerCapabilities = powerCapabilities
+        self.calibrationStartedAt = calibrationStartedAt
+        self.isMacOSCalibrating = isMacOSCalibrating
     }
 }
 

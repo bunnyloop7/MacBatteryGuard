@@ -12,6 +12,17 @@ struct HeaderCard: View {
                         .foregroundStyle(.green)
                     Text("MacBatteryGuard")
                         .font(.headline)
+                    if vm.activePowerMode != .automatic {
+                        Text(vm.activePowerMode.title)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                (vm.activePowerMode == .lowPower ? Color.yellow : Color.purple).opacity(0.18),
+                                in: Capsule()
+                            )
+                            .foregroundStyle(vm.activePowerMode == .lowPower ? .orange : .purple)
+                    }
                 }
                 Spacer()
                 Text(vm.phaseBadgeText)
@@ -30,9 +41,7 @@ struct HeaderCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
                         Label(
-                            vm.snapshot.temperatureC > 0
-                                ? String(format: "%.1f°C", vm.snapshot.temperatureC)
-                                : "--°C",
+                            vm.formatTemperature(vm.snapshot.temperatureC),
                             systemImage: "thermometer.medium"
                         )
                         Label(
@@ -48,7 +57,11 @@ struct HeaderCard: View {
 
                     HStack(spacing: 10) {
                         Text(String(format: "수명 %.1f%%", vm.snapshot.healthPercent))
-                        Text("사이클 \(vm.snapshot.cycleCount)회")
+                        if let rated = vm.snapshot.designCycleCount {
+                            Text("사이클 \(vm.snapshot.cycleCount)/\(rated)회")
+                        } else {
+                            Text("사이클 \(vm.snapshot.cycleCount)회")
+                        }
                         Text(vm.backendLabel)
                     }
                     .font(.caption2)
@@ -76,6 +89,40 @@ struct BannersSection: View {
             )
         }
 
+        if vm.isSlowCharger {
+            banner(
+                "충전기 출력 부족", icon: "bolt.trianglebadge.exclamationmark.fill", .orange,
+                String(
+                    format: "충전기가 연결되어 있지만 현재 소비 전력이 더 커서 배터리가 %.1fW로 소모되고 있습니다.",
+                    abs(vm.snapshot.powerW)
+                )
+            )
+        }
+
+        if vm.isCalibrationDueBannerVisible {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(.purple)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("배터리 보정 권장")
+                        .font(.caption.weight(.semibold))
+                    Note("마지막 보정 이후 \(vm.settings.effectivePolicy.calibrationIntervalDays)일이 지났습니다. 잔량 정확도를 유지하려면 보정을 진행해 주세요.")
+                    HStack(spacing: 6) {
+                        Button("지금 보정") { vm.toggleCalibration() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.purple)
+                        Button("7일 뒤 알림") { vm.snoozeCalibration(days: 7) }
+                            .buttonStyle(.bordered)
+                    }
+                    .controlSize(.small)
+                    .font(.caption)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        }
+
         if vm.hasNoChargeControl {
             banner(
                 "이 macOS에서는 충전을 제어할 수 없습니다", icon: "exclamationmark.triangle.fill", .yellow,
@@ -98,6 +145,12 @@ struct BannersSection: View {
                 .font(.caption2)
                 .foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let status = vm.statusNotice {
+            Label(status, systemImage: "checkmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
         }
 
         if let notice = vm.limitNotice {

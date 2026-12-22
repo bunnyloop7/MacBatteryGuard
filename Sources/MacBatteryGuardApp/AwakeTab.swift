@@ -16,10 +16,14 @@ struct AwakeTab: View {
                 .font(.caption.weight(.semibold))
             Group {
                 Toggle("충전이 제한에 닿을 때까지 잠들지 않기", isOn: vm.binding(\.extra.keepsAwakeUntilLimit))
+                Toggle("방전·보정 중 잠들지 않기", isOn: vm.binding(\.extra.keepsAwakeWhileDischarging))
+                Toggle("방전·보정 중 덮개 닫힘(클램쉘) 허용", isOn: vm.binding(\.extra.allowsClamshellDischarge))
+                    .disabled(!vm.settings.extra.keepsAwakeWhileDischarging)
                 Toggle("깨어 있는 채 덮개를 닫으면 화면 잠그기", isOn: vm.binding(\.extra.locksWhenLidCloses))
                 Toggle("화면이 꺼지면 소리 끄기", isOn: vm.binding(\.extra.mutesWhenDisplaySleeps))
             }
             .font(.caption)
+            Note("클램쉘 방전을 켜면 덮개를 닫고 외부 모니터를 쓰는 동안에도 방전과 보정이 끊기지 않습니다. 과열 시 즉시 해제됩니다.")
         }
     }
 
@@ -75,6 +79,10 @@ struct AwakeTab: View {
                         .foregroundStyle(isActive ? .green : .secondary)
                 }
             }
+
+            Toggle("에이전트 작업 중 덮개를 닫아도 잠들지 않기", isOn: vm.binding(\.extra.agentAwakeCoversLid))
+                .font(.caption)
+                .disabled(!vm.settings.agentAwake.enabled)
 
             if let notice = vm.awakeNotice {
                 Label(notice, systemImage: "moon.zzz")

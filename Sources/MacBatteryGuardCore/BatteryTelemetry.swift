@@ -6,6 +6,24 @@ public struct AdapterInfo: Codable, Sendable, Equatable {
     public let volts: Double
     public let amps: Double
     public let firmware: String?
+    public let manufacturer: String?
+    public let hwVersion: String?
+
+    public init(
+        name: String,
+        volts: Double,
+        amps: Double,
+        firmware: String?,
+        manufacturer: String? = nil,
+        hwVersion: String? = nil
+    ) {
+        self.name = name
+        self.volts = volts
+        self.amps = amps
+        self.firmware = firmware
+        self.manufacturer = manufacturer
+        self.hwVersion = hwVersion
+    }
 }
 
 public struct BatterySnapshot: Codable, Sendable, Equatable {
@@ -30,6 +48,18 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
     public let minutesToEmpty: Int?
     public let minutesToFull: Int?
     public let adapter: AdapterInfo?
+    /// Raw full charge capacity reported by the BMS before macOS smoothing.
+    public let rawMaxCapacityMAh: Int?
+    /// Rated cycle count for this battery model (commonly 1000 on MacBooks).
+    public let designCycleCount: Int?
+    /// Direct live system load from PowerTelemetryData, used as fallback when SMC PDTR is unavailable.
+    public let systemLoadW: Double?
+    /// Hardware lifetime peak battery temperature (°C) reported by the battery pack, if available.
+    public let lifetimeMaxTempC: Double?
+    /// Hardware lifetime minimum pack voltage (V), if available.
+    public let lifetimeMinVoltageV: Double?
+    /// Hardware lifetime maximum pack voltage (V), if available.
+    public let lifetimeMaxVoltageV: Double?
 
     public init(
         percentage: Int,
@@ -50,7 +80,13 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         hardwarePercentage: Double? = nil,
         minutesToEmpty: Int? = nil,
         minutesToFull: Int? = nil,
-        adapter: AdapterInfo? = nil
+        adapter: AdapterInfo? = nil,
+        rawMaxCapacityMAh: Int? = nil,
+        designCycleCount: Int? = nil,
+        systemLoadW: Double? = nil,
+        lifetimeMaxTempC: Double? = nil,
+        lifetimeMinVoltageV: Double? = nil,
+        lifetimeMaxVoltageV: Double? = nil
     ) {
         self.percentage = percentage
         self.isCharging = isCharging
@@ -71,12 +107,27 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         self.minutesToEmpty = minutesToEmpty
         self.minutesToFull = minutesToFull
         self.adapter = adapter
+        self.rawMaxCapacityMAh = rawMaxCapacityMAh
+        self.designCycleCount = designCycleCount
+        self.systemLoadW = systemLoadW
+        self.lifetimeMaxTempC = lifetimeMaxTempC
+        self.lifetimeMinVoltageV = lifetimeMinVoltageV
+        self.lifetimeMaxVoltageV = lifetimeMaxVoltageV
+    }
+
+    /// Raw BMS capacity relative to design capacity (helps spot gauge calibration drift).
+    public var rawHealthPercent: Double? {
+        guard let rawMaxCapacityMAh, rawMaxCapacityMAh > 0, designCapacityMAh > 0 else { return nil }
+        return (min(100.0, Double(rawMaxCapacityMAh) / Double(designCapacityMAh) * 100.0) * 10.0).rounded() / 10.0
     }
 
     /// What the Mac itself uses: the charger's power minus what goes into the battery, or plus what it gives.
     public var systemPowerW: Double? {
-        guard externalConnected else { return max(0, -powerW) }
-        return adapterPowerW.map { max(0, $0 - powerW) }
+        guard externalConnected else {
+            let fromBattery = max(0, -powerW)
+            return fromBattery > 0.05 ? fromBattery : (systemLoadW ?? fromBattery)
+        }
+        return adapterPowerW.map { max(0, $0 - powerW) } ?? systemLoadW
     }
 
     /// Minutes until charging stops at `limit`. macOS only knows the time to a full battery.
@@ -182,13 +233,30 @@ public struct BatteryTelemetryReader: Sendable {
         var adapter: AdapterInfo?
         if externalConnected, let adapterDetails {
             let name = adapterDetails["Name"] as? String ?? adapterDetails["Description"] as? String ?? ""
+            let manufacturer = (adapterDetails["Manufacturer"] as? String)?.trimmingCharacters(in: .whitespaces)
+            let hwVersion = (adapterDetails["HwVersion"] as? String)?.trimmingCharacters(in: .whitespaces)
             adapter = AdapterInfo(
                 name: name.trimmingCharacters(in: .whitespaces),
                 volts: Double(adapterDetails["AdapterVoltage"] as? Int ?? 0) / 1000,
                 amps: Double(adapterDetails["Current"] as? Int ?? 0) / 1000,
-                firmware: adapterDetails["FwVersion"] as? String
+                firmware: adapterDetails["FwVersion"] as? String,
+                manufacturer: manufacturer?.isEmpty == true ? nil : manufacturer,
+                hwVersion: hwVersion?.isEmpty == true ? nil : hwVersion
             )
         }
+
+        let powerTelemetry = dict["PowerTelemetryData"] as? [String: Any]
+        func wattsFromMilliwatts(_ key: String) -> Double? {
+            guard let mw = powerTelemetry?[key] as? Int, (0...500_000).contains(mw) else { return nil }
+            return (Double(mw) / 100.0).rounded() / 10.0
+        }
+        let smcAdapterPowerW = externalConnected
+            ? smc?.readFloat("PDTR").map { (max(0, $0) * 10).rounded() / 10 }
+            : nil
+        let adapterPowerW = externalConnected ? (smcAdapterPowerW ?? wattsFromMilliwatts("SystemPowerIn")) : nil
+        let systemLoadW = wattsFromMilliwatts("SystemLoad")
+        let designCycleCount = (dict["DesignCycleCount9C"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+        let lifetime = Self.readPackLifetime(fallbackBatteryData: batteryData)
 
         return BatterySnapshot(
             percentage: percentage,
@@ -204,13 +272,43 @@ public struct BatteryTelemetryReader: Sendable {
             healthPercent: (healthPercent * 10.0).rounded() / 10.0,
             designCapacityMAh: designCap,
             maxCapacityMAh: nominalCap,
-            adapterPowerW: externalConnected
-                ? smc?.readFloat("PDTR").map { (max(0, $0) * 10).rounded() / 10 }
-                : nil,
+            adapterPowerW: adapterPowerW,
             hardwarePercentage: hardwarePercentage,
             minutesToEmpty: externalConnected ? nil : minutes("AvgTimeToEmpty"),
             minutesToFull: isCharging ? minutes("AvgTimeToFull") : nil,
-            adapter: adapter
+            adapter: adapter,
+            rawMaxCapacityMAh: rawMax.flatMap { $0 > 0 ? $0 : nil },
+            designCycleCount: designCycleCount,
+            systemLoadW: systemLoadW,
+            lifetimeMaxTempC: lifetime.maxTempC,
+            lifetimeMinVoltageV: lifetime.minVoltageV,
+            lifetimeMaxVoltageV: lifetime.maxVoltageV
         )
+    }
+
+    private static func readPackLifetime(
+        fallbackBatteryData: [String: Any]?
+    ) -> (maxTempC: Double?, minVoltageV: Double?, maxVoltageV: Double?) {
+        var lifetimeDict = fallbackBatteryData?["LifetimeData"] as? [String: Any]
+        if lifetimeDict == nil {
+            let pack = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBatteryPack"))
+            if pack != 0 {
+                defer { IOObjectRelease(pack) }
+                var propsRef: Unmanaged<CFMutableDictionary>?
+                if IORegistryEntryCreateCFProperties(pack, &propsRef, kCFAllocatorDefault, 0) == kIOReturnSuccess,
+                   let packDict = propsRef?.takeRetainedValue() as? [String: Any],
+                   let packBattery = packDict["BatteryData"] as? [String: Any] {
+                    lifetimeDict = packBattery["LifetimeData"] as? [String: Any]
+                }
+            }
+        }
+        guard let lifetimeDict else { return (nil, nil, nil) }
+        let maxTempC = (lifetimeDict["MaximumTemperature"] as? Int)
+            .flatMap { (10...95).contains($0) ? Double($0) : nil }
+        let minV = (lifetimeDict["MinimumPackVoltage"] as? Int)
+            .flatMap { (5000...20000).contains($0) ? (Double($0) / 10.0).rounded() / 100.0 : nil }
+        let maxV = (lifetimeDict["MaximumPackVoltage"] as? Int)
+            .flatMap { (5000...25000).contains($0) ? (Double($0) / 10.0).rounded() / 100.0 : nil }
+        return (maxTempC, minV, maxV)
     }
 }

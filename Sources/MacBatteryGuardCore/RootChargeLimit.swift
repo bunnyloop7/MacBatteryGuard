@@ -20,13 +20,18 @@ public final class RootChargeLimit: @unchecked Sendable {
             throw NativeChargeLimitError.outOfRange(percent)
         }
         if NativeChargeLimitClient.supportedRange.contains(percent) {
-            try client.setLimit(percent)
-            return
+            do {
+                try client.setLimit(percent)
+                return
+            } catch where geteuid() == 0 {
+                // Non-5% values (e.g. 83% while paused, hot, or resting in Sailing) can be refused by
+                // PowerUISmartChargeClient, while root preferences accept any integer percentage.
+            }
         }
         guard geteuid() == 0 else { throw NativeChargeLimitError.outOfRange(percent) }
         let domain = Self.domain as CFString
         CFPreferencesSetAppValue("mclLimitValue" as CFString, percent as CFNumber, domain)
-        CFPreferencesSetAppValue("MCLFeatureState" as CFString, 1 as CFNumber, domain)
+        CFPreferencesSetAppValue("MCLFeatureState" as CFString, (percent >= 100 ? 0 : 1) as CFNumber, domain)
         guard CFPreferencesAppSynchronize(domain) else {
             throw NativeChargeLimitError.rejected("the setting could not be saved")
         }
@@ -42,6 +47,8 @@ public struct ChargeLimitKeeper: Sendable {
     private var misses = 0
     /// Set when macOS ignored a limit below 80%. Tried again after an hour.
     private var refusedLowAt: Date?
+    /// Set when macOS ignored a non-5% limit above 80%. Tried again after an hour.
+    private var refusedFineAt: Date?
 
     private static let settleTime: TimeInterval = 4
     private static let maxMisses = 3
@@ -55,7 +62,11 @@ public struct ChargeLimitKeeper: Sendable {
     /// Returns the limit to write now, or nil when there is nothing to do.
     public mutating func next(desired: Int, current: NativeLimitState, now: Date = Date()) -> Int? {
         if let refused = refusedLowAt, now.timeIntervalSince(refused) > 3600 { refusedLowAt = nil }
+        if let refused = refusedFineAt, now.timeIntervalSince(refused) > 3600 { refusedFineAt = nil }
         var target = refusedLowAt == nil ? desired : max(NativeChargeLimitClient.supportedRange.lowerBound, desired)
+        if refusedFineAt != nil, target > NativeChargeLimitClient.supportedRange.lowerBound, target < 100, target % 5 != 0 {
+            target = max(NativeChargeLimitClient.supportedRange.lowerBound, (target / 5) * 5)
+        }
         if current.effectiveLimit == target {
             misses = 0
             lastWrite = nil
@@ -70,6 +81,12 @@ public struct ChargeLimitKeeper: Sendable {
                     refusedLowAt = now
                     misses = 0
                     target = NativeChargeLimitClient.supportedRange.lowerBound
+                    if current.effectiveLimit == target { return nil }
+                } else if target < 100 && target % 5 != 0 {
+                    // macOS refused a non-5% limit above 80%; remember and snap down to the nearest safe 5% step.
+                    refusedFineAt = now
+                    misses = 0
+                    target = max(NativeChargeLimitClient.supportedRange.lowerBound, (target / 5) * 5)
                     if current.effectiveLimit == target { return nil }
                 } else if waited < 60 {
                     // Not a fight worth having more than once a minute.

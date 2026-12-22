@@ -131,10 +131,12 @@ public final class NativeChargeLimitClient: @unchecked Sendable {
 public struct TopUpSession: Codable, Sendable, Equatable {
     public let restoreLimit: Int
     public var reachedFull: Bool
+    public var fullSince: Date?
 
-    public init(restoreLimit: Int, reachedFull: Bool = false) {
+    public init(restoreLimit: Int, reachedFull: Bool = false, fullSince: Date? = nil) {
         self.restoreLimit = restoreLimit
         self.reachedFull = reachedFull
+        self.fullSince = fullSince
     }
 
     public enum Step: Sendable, Equatable {
@@ -144,11 +146,22 @@ public struct TopUpSession: Codable, Sendable, Equatable {
         case superseded
     }
 
-    public func next(snapshot: BatterySnapshot, limit: NativeLimitState) -> Step {
+    public func next(
+        snapshot: BatterySnapshot,
+        limit: NativeLimitState,
+        autoCancelHours: Int = 0,
+        now: Date = Date()
+    ) -> Step {
         guard limit.effectiveLimit == 100 else { return .superseded }
         var session = self
         session.reachedFull = reachedFull || snapshot.percentage >= 100 || snapshot.fullyCharged
         if session.reachedFull && !snapshot.externalConnected { return .restore(restoreLimit) }
+        if session.reachedFull && autoCancelHours > 0 {
+            if session.fullSince == nil { session.fullSince = now }
+            if let since = session.fullSince, now.timeIntervalSince(since) >= Double(autoCancelHours) * 3600.0 {
+                return .restore(restoreLimit)
+            }
+        }
         return .keep(session)
     }
 }
