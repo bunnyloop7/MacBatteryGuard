@@ -188,6 +188,11 @@ public struct AppSettings: Codable, Sendable, Equatable {
         }
     }
 
+    /// macOS 27 already shows its own limit on the light, so the app changes it there only when asked to.
+    public func ledMode(for backend: ChargeControlBackend) -> LEDMode {
+        extra.led ?? (magSafeLEDSync && backend != .macOSLimit ? .status : .system)
+    }
+
     public mutating func resetManualToOptimal() {
         manualUpperLimit = Self.autoOptimalPolicy.upperLimit
         manualSailingEnabled = Self.autoOptimalPolicy.sailingEnabled

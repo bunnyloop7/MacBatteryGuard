@@ -120,22 +120,30 @@ final class SystemHooks {
 /// Lists the apps that use the most energy, and only measures while someone looks.
 @MainActor
 final class EnergyMonitor: ObservableObject {
-    @Published private(set) var apps: [EnergyUse]?
+    struct Row: Identifiable {
+        let use: EnergyUse
+        /// Set when the user may quit it from here.
+        let app: NSRunningApplication?
+        var id: EnergyUse.ID { use.id }
+    }
+
+    @Published private(set) var rows: [Row]?
 
     func watch() async {
         while !Task.isCancelled {
             // The popup is this app's only window, and it is the key window while it is open.
-            if apps == nil || NSApp.keyWindow != nil {
+            if rows == nil || NSApp.keyWindow != nil {
                 let all = await Task.detached(priority: .utility) { EnergyUse.current() }.value
                 let own = Bundle.main.bundlePath
-                apps = Array(all.filter { $0.impact >= EnergyUse.significant && $0.path != own }.prefix(5))
+                rows = all.filter { $0.impact >= EnergyUse.significant && $0.path != own }.prefix(5)
+                    .map { Row(use: $0, app: Self.quittable($0)) }
             }
             try? await Task.sleep(for: .seconds(10))
         }
     }
 
     /// Only regular apps can be asked to quit. The system's own services must not be.
-    static func quittable(_ use: EnergyUse) -> NSRunningApplication? {
+    private static func quittable(_ use: EnergyUse) -> NSRunningApplication? {
         guard use.path.hasSuffix(".app") else { return nil }
         return NSWorkspace.shared.runningApplications.first {
             $0.bundleURL?.path == use.path && $0.activationPolicy == .regular

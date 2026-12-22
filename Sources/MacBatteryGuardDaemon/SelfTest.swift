@@ -483,6 +483,14 @@ enum SelfTestRunner {
             "Newer settings survive a restart, and unknown values fall back to defaults", ""
         )
 
+        var lit = AppSettings()
+        let untouched = lit.ledMode(for: .macOSLimit) == .system && lit.ledMode(for: .tahoeCHTE) == .status
+        lit.extra.led = .off
+        check(
+            untouched && lit.ledMode(for: .macOSLimit) == .off,
+            "The MagSafe light stays with macOS 27 until the user chooses otherwise", ""
+        )
+
         // Alerts
         var tracker = AlertTracker()
         func alerts(_ pct: Int, ac: Bool = true, tempC: Double = 30) -> [AlertKind] {

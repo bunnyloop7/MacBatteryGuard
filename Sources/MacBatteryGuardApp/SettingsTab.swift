@@ -52,7 +52,7 @@ struct SettingsTab: View {
             Text("충전 추가 설정")
                 .font(.caption.weight(.semibold))
             Picker("MagSafe LED", selection: Binding(
-                get: { vm.settings.extra.led ?? (vm.settings.magSafeLEDSync ? .status : .system) },
+                get: { vm.settings.ledMode(for: vm.capabilities?.chargeBackend ?? .unsupported) },
                 set: {
                     vm.settings.extra.led = $0
                     vm.persistAndSyncSettings()

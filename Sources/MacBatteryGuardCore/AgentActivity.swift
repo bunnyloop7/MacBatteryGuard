@@ -62,11 +62,13 @@ public final class AgentActivityMonitor: @unchecked Sendable {
     ) -> [String] {
         lock.lock()
         defer { lock.unlock() }
+        // Most of a thousand processes belong to macOS, and comparing all of their paths is the costly part.
+        let candidates = processes.filter { !$0.path.hasPrefix("/System/") && !$0.path.hasPrefix("/usr/libexec/") }
+            .map { (pid: $0.pid, path: $0.path.lowercased()) }
         return CodingAgent.allCases.filter { agent in
             guard watched.contains(agent.rawValue) else { return false }
-            let own = processes.filter { process in
-                let path = process.path.lowercased()
-                return agent.processMarkers.contains { path.contains($0) }
+            let own = candidates.filter { process in
+                agent.processMarkers.contains { process.path.contains($0) }
             }
             // A record older than every process of its agent was left behind by a crash.
             guard !own.isEmpty, let oldest = own.compactMap({ startTime($0.pid) }).min() else { return false }

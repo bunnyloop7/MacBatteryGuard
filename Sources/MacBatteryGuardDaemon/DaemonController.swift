@@ -137,7 +137,7 @@ final class DaemonController: @unchecked Sendable {
     private func applyLEDLocked(_ decision: PolicyDecision) {
         guard capabilities.supportsMagSafeLED else { return }
         let wanted: MagSafeLEDState
-        switch settings.extra.led ?? (settings.magSafeLEDSync ? .status : .system) {
+        switch settings.ledMode(for: capabilities.chargeBackend) {
         case .system: wanted = .system
         case .status: wanted = decision.magSafeLED
         case .off: wanted = .off

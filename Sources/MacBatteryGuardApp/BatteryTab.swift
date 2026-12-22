@@ -279,20 +279,20 @@ struct BatteryTab: View {
         Card {
             Text("전력을 많이 쓰는 앱")
                 .font(.caption.weight(.semibold))
-            if let apps = energy.apps, !apps.isEmpty {
-                ForEach(apps) { app in
+            if let rows = energy.rows, !rows.isEmpty {
+                ForEach(rows) { row in
                     HStack(spacing: 6) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: row.use.path))
                             .resizable()
                             .frame(width: 16, height: 16)
-                        Text(app.name)
+                        Text(row.use.name)
                             .lineLimit(1)
                         Spacer()
-                        Text(String(format: "%.0f", app.impact))
+                        Text(String(format: "%.0f", row.use.impact))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                        if let running = EnergyMonitor.quittable(app) {
-                            Button("종료") { running.terminate() }
+                        if let app = row.app {
+                            Button("종료") { app.terminate() }
                                 .controlSize(.mini)
                         }
                     }
@@ -300,7 +300,7 @@ struct BatteryTab: View {
                 }
                 Note("숫자는 활성 상태 보기의 '에너지 영향'과 같은 종류의 상대 값입니다.")
             } else {
-                Note(energy.apps == nil ? "측정하는 중입니다." : "지금은 전력을 유난히 많이 쓰는 앱이 없습니다.")
+                Note(energy.rows == nil ? "측정하는 중입니다." : "지금은 전력을 유난히 많이 쓰는 앱이 없습니다.")
             }
         }
         .task { await energy.watch() }
