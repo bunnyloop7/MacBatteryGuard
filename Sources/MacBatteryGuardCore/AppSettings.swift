@@ -60,6 +60,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
 
     public var lastCalibrationDate: Date?
     public var agentAwake: AgentAwakeSettings
+    /// Top Up in progress on Macs that use the macOS charge limit.
+    public var topUp: TopUpSession?
 
     /// Scientific battery-longevity optimal preset:
     /// - 70%~80% sailing window eliminates high-voltage (>80%) stress & micro-cycles

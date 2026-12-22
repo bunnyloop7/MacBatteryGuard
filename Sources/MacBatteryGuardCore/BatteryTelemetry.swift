@@ -88,8 +88,10 @@ public struct BatteryTelemetryReader: Sendable {
         }
 
         let percentage = dict["CurrentCapacity"] as? Int ?? 0
-        let isCharging = dict["IsCharging"] as? Bool ?? false
         let externalConnected = dict["ExternalConnected"] as? Bool ?? false
+        let liveMA = smc?.readBatteryCurrentMA()
+        // Ignore a few mA of sensor noise while the battery is idle.
+        let isCharging = liveMA.map { externalConnected && $0 > 50 } ?? (dict["IsCharging"] as? Bool ?? false)
         let fullyCharged = dict["FullyCharged"] as? Bool ?? false
         let cycleCount = dict["CycleCount"] as? Int ?? 0
 
@@ -110,7 +112,7 @@ public struct BatteryTelemetryReader: Sendable {
         let voltageMV = dict["Voltage"] as? Int ?? 0
         let voltageV = Double(voltageMV) / 1000.0
 
-        let rawAmp = (dict["InstantAmperage"] as? Int) ?? (dict["Amperage"] as? Int) ?? 0
+        let rawAmp = liveMA ?? (dict["InstantAmperage"] as? Int) ?? (dict["Amperage"] as? Int) ?? 0
         let amperageA = Double(rawAmp) / 1000.0
         let powerW = voltageV * amperageA
 

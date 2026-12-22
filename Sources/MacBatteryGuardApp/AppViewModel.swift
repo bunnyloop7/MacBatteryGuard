@@ -18,6 +18,16 @@ final class AppViewModel: ObservableObject {
     @Published var copiedInstallCommand: Bool = false
     @Published var launchAtLogin: Bool = false
 
+    /// True when macOS itself owns the charge limit (macOS 27+): no helper daemon, no SMC writes.
+    let usesNativeLimit: Bool
+    @Published private(set) var nativeLimit: NativeLimitState?
+    @Published private(set) var isApplyingLimit: Bool = false
+    private let nativeClient = NativeChargeLimitClient()
+    private let nativeLimitOptions: [Int]
+    /// Changes around every write, so a refresh that started before it is not mistaken for the result.
+    private var nativeEpoch = 0
+    private var lastNativeWrite: (limit: Int, date: Date)?
+
     private let settingsStore = SettingsStore()
     private let smc = SMCClient()
     private let telemetry: BatteryTelemetryReader
@@ -36,8 +46,16 @@ final class AppViewModel: ObservableObject {
             temperatureC: 0, voltageV: 0, amperageA: 0, powerW: 0, adapterWatts: 0,
             cycleCount: 0, healthPercent: 100, designCapacityMAh: 0, maxCapacityMAh: 0
         )
-        self.capabilities = try? smc.probeCapabilities()
+        let caps = try? smc.probeCapabilities()
+        self.capabilities = caps
+        self.usesNativeLimit = nativeClient.isSupported && (caps?.chargeBackend ?? .unsupported) == .unsupported
+        self.nativeLimitOptions = usesNativeLimit ? nativeClient.availableLimits() : []
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prepareForTermination() }
+        }
         refresh()
         startPolling()
     }
@@ -52,6 +70,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func refresh() {
+        if usesNativeLimit {
+            refreshNative()
+            return
+        }
         conflicts = ConflictDetector.detectRunningConflicts()
 
         let ipcClient = ipc
@@ -121,6 +143,14 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleTopUp() {
+        if usesNativeLimit {
+            if let session = settings.topUp {
+                writeNativeLimit(session.restoreLimit, topUp: nil)
+            } else if let limit = nativeLimit?.effectiveLimit, limit < 100 {
+                writeNativeLimit(100, topUp: TopUpSession(restoreLimit: limit))
+            }
+            return
+        }
         if decision?.topUpActive == true {
             previewEngine.cancelTopUp()
             sendHelperCommand(.cancelTopUp)
@@ -175,12 +205,134 @@ final class AppViewModel: ObservableObject {
     }
 
     func quitSafely() {
-        awakeGuard.stopCaffeinate()
-        _ = try? ipc.send(.restoreDefault)
+        if !usesNativeLimit {
+            _ = try? ipc.send(.restoreDefault)
+        }
         NSApplication.shared.terminate(nil)
     }
 
+    /// Runs for every normal exit (quit button, logout, shutdown). The limit itself stays with macOS;
+    /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
+    private func prepareForTermination() {
+        awakeGuard.stopCaffeinate()
+        guard usesNativeLimit, let session = settings.topUp, conflicts.isEmpty else { return }
+        if (try? nativeClient.setLimit(session.restoreLimit)) != nil {
+            saveTopUp(nil)
+        }
+    }
+
+    // MARK: - macOS Charge Limit
+
+    func setNativeLimit(_ percent: Int) {
+        writeNativeLimit(percent, topUp: nil)
+    }
+
+    private func refreshNative() {
+        let epoch = nativeEpoch
+        let client = nativeClient
+        let reader = telemetry
+        Task.detached(priority: .utility) { [weak self] in
+            let paths = ProcessInspector.runningExecutablePaths()
+            let found = ConflictDetector.detectRunningConflicts(in: paths)
+            let snap = try? reader.readSnapshot()
+            let limit = try? client.readState()
+            await self?.applyNativeRefresh(
+                snapshot: snap, limit: limit, conflicts: found, runningPaths: paths, epoch: epoch
+            )
+        }
+    }
+
+    private func applyNativeRefresh(
+        snapshot newSnapshot: BatterySnapshot?, limit: NativeLimitState?, conflicts found: [String],
+        runningPaths: [String], epoch: Int
+    ) {
+        // Every assignment below redraws the menu, so publish only what changed.
+        if conflicts != found {
+            if found.isEmpty { lastError = nil }
+            conflicts = found
+        }
+        if let newSnapshot { snapshot = newSnapshot }
+        let awake = awakeGuard.tick(settings: settings.agentAwake, runningPaths: runningPaths)
+        if awakeStatus != awake { awakeStatus = awake }
+
+        guard epoch == nativeEpoch, !isApplyingLimit else { return }
+        let wasReadable = nativeLimit != nil
+        if nativeLimit != limit { nativeLimit = limit }
+        guard let limit else {
+            lastError = "macOS 충전 제한을 읽지 못했습니다."
+            return
+        }
+        if !wasReadable { lastError = nil }
+
+        if let write = lastNativeWrite {
+            if limit.effectiveLimit != write.limit {
+                lastError = "\(write.limit)%로 설정했지만 다른 앱이나 시스템 설정이 \(limit.effectiveLimit)%로 바꿨습니다."
+                lastNativeWrite = nil
+            } else if Date().timeIntervalSince(write.date) > 10 {
+                lastNativeWrite = nil
+            }
+        }
+
+        if let session = settings.topUp {
+            switch session.next(snapshot: snapshot, limit: limit) {
+            case .keep(let updated):
+                if updated != session { saveTopUp(updated) }
+            case .restore(let previous):
+                writeNativeLimit(previous, topUp: nil)
+            case .superseded:
+                saveTopUp(nil)
+            }
+        }
+    }
+
+    private func writeNativeLimit(_ percent: Int, topUp: TopUpSession?) {
+        guard !isApplyingLimit else { return }
+        guard conflicts.isEmpty else {
+            lastError = "\(conflicts.joined(separator: ", "))이(가) 실행 중이라 충전 제한을 바꾸지 않았습니다."
+            return
+        }
+        isApplyingLimit = true
+        nativeEpoch += 1
+        lastError = nil
+        let previousTopUp = settings.topUp
+        // Saved before the write, so a crash in between cannot lose the limit to go back to.
+        if topUp != nil { saveTopUp(topUp) }
+
+        let client = nativeClient
+        Task.detached(priority: .userInitiated) { [weak self] in
+            // Only a refused write is a failure; an unreadable state is retried by the next refresh.
+            let result = Result {
+                try client.setLimit(percent)
+                return try? client.readState()
+            }
+            await self?.finishNativeWrite(percent, result: result, topUp: topUp, previousTopUp: previousTopUp)
+        }
+    }
+
+    private func finishNativeWrite(
+        _ percent: Int, result: Result<NativeLimitState?, Error>, topUp: TopUpSession?, previousTopUp: TopUpSession?
+    ) {
+        isApplyingLimit = false
+        nativeEpoch += 1
+        switch result {
+        case .success(let state):
+            nativeLimit = state
+            lastNativeWrite = (percent, Date())
+            saveTopUp(topUp)
+        case .failure(let error):
+            lastError = "충전 제한을 바꾸지 못했습니다: \(error.localizedDescription)"
+            saveTopUp(previousTopUp)
+        }
+    }
+
+    private func saveTopUp(_ session: TopUpSession?) {
+        guard settings.topUp != session else { return }
+        settings.topUp = session
+        try? settingsStore.save(settings)
+    }
+
     private func sendHelperCommand(_ command: HelperCommand) {
+        guard !usesNativeLimit else { return }
         let ipcClient = ipc
         Task.detached(priority: .userInitiated) { [weak self] in
             if let resp = try? ipcClient.send(command), resp.ok, let status = resp.status {
@@ -224,7 +376,27 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    var nativePhase: NativeChargePhase {
+        NativeChargePhase(snapshot: snapshot, limit: nativeLimit?.effectiveLimit ?? 100)
+    }
+
+    /// The official steps, plus the current value when something else set one in between.
+    var limitOptions: [Int] {
+        Set(nativeLimitOptions + [nativeLimit?.effectiveLimit].compactMap { $0 }).sorted()
+    }
+
     var phaseBadgeText: String {
+        if usesNativeLimit {
+            let limit = nativeLimit?.effectiveLimit ?? 100
+            switch nativePhase {
+            case .onBattery: return "배터리 사용 중"
+            case .charging: return settings.topUp != nil ? "Top Up 100% 충전 중" : "\(limit)%까지 충전 중"
+            case .full: return "충전 완료 (100%)"
+            case .holding: return "\(limit)% 유지 중"
+            case .drainingToLimit: return "\(limit)%까지 낮추는 중"
+            case .waiting: return "충전 대기 중"
+            }
+        }
         guard let phase = decision?.phase else {
             return snapshot.externalConnected ? "모니터링 중" : "배터리 사용 중"
         }
@@ -242,6 +414,14 @@ final class AppViewModel: ObservableObject {
     }
 
     var phaseBadgeColor: Color {
+        if usesNativeLimit {
+            switch nativePhase {
+            case .holding, .full: return .green
+            case .charging: return .orange
+            case .onBattery, .drainingToLimit: return .blue
+            case .waiting: return .secondary
+            }
+        }
         guard let phase = decision?.phase else { return .secondary }
         switch phase {
         case .holdingAtLimit, .sailingResting, .topUpFull: return .green
@@ -254,6 +434,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var backendLabel: String {
+        if usesNativeLimit { return "macOS 충전 제한" }
         guard let caps = capabilities else { return "감지 중" }
         switch caps.chargeBackend {
         case .firmwareHysteresis: return "SMC Firmware (bfF0)"

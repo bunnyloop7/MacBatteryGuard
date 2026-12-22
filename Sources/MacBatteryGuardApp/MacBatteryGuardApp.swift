@@ -29,12 +29,16 @@ private struct PopoverContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 headerCard
                 bannersSection
-                modeSection
-                quickActionsSection
-                if vm.settings.mode == .manual {
-                    manualSettingsSection
+                if vm.usesNativeLimit {
+                    nativeLimitSection
                 } else {
-                    autoOptimalSummaryCard
+                    modeSection
+                    quickActionsSection
+                    if vm.settings.mode == .manual {
+                        manualSettingsSection
+                    } else {
+                        autoOptimalSummaryCard
+                    }
                 }
                 agentAwakeSection
                 footerSection
@@ -118,7 +122,9 @@ private struct PopoverContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("충돌 앱 감지: \(vm.conflicts.joined(separator: ", "))")
                         .font(.caption.weight(.semibold))
-                    Text("SMC 충돌 방지를 위해 기존 배터리 제한 앱을 종료해 주세요.")
+                    Text(vm.usesNativeLimit
+                        ? "서로 제한을 덮어쓰지 않도록 멈췄습니다. 해당 앱을 종료하면 다시 바꿀 수 있습니다."
+                        : "SMC 충돌 방지를 위해 기존 배터리 제한 앱을 종료해 주세요.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -128,7 +134,7 @@ private struct PopoverContentView: View {
             .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
         }
 
-        if !vm.helperConnected {
+        if !vm.usesNativeLimit && !vm.helperConnected {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.shield")
@@ -161,6 +167,50 @@ private struct PopoverContentView: View {
                 .font(.caption2)
                 .foregroundStyle(.red)
         }
+    }
+
+    // MARK: - macOS Charge Limit
+
+    private var nativeLimitSection: some View {
+        let topUpActive = vm.settings.topUp != nil
+        let locked = vm.isApplyingLimit || !vm.conflicts.isEmpty || vm.nativeLimit == nil
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("충전 제한")
+                .font(.caption.weight(.semibold))
+            Picker("충전 제한", selection: Binding(
+                get: { vm.nativeLimit?.effectiveLimit ?? 0 },
+                set: { vm.setNativeLimit($0) }
+            )) {
+                ForEach(vm.limitOptions, id: \.self) { Text("\($0)%").tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(locked)
+
+            Button {
+                vm.toggleTopUp()
+            } label: {
+                Label(
+                    topUpActive ? "Top Up 중지" : "외출용 Top Up (100%)",
+                    systemImage: topUpActive ? "stop.circle" : "battery.100percent.bolt"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(topUpActive ? .orange : .primary)
+            .controlSize(.small)
+            .disabled(locked || (!topUpActive && vm.nativeLimit?.effectiveLimit == 100))
+
+            Text(vm.settings.topUp.map {
+                "100% 충전 후 충전기를 빼거나 앱을 종료하면 \($0.restoreLimit)% 제한으로 돌아갑니다."
+            } ?? "macOS가 제한을 유지하므로 앱을 종료해도 적용됩니다. 잔량이 제한보다 높으면 충전기를 꽂아도 제한까지 배터리를 씁니다.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Mode Picker
@@ -222,7 +272,7 @@ private struct PopoverContentView: View {
                 bulletRow(icon: "dial.medium", text: "Sailing 구간 70%–80% (고전압·미세재충전 방지)")
                 bulletRow(icon: "thermometer.sun", text: "발열 보호 36°C 이상 충전 일시정지 → 33°C 재개")
                 bulletRow(icon: "calendar.badge.clock", text: "30일 주기 캘리브레이션 권장 (원클릭 실행)")
-                bulletRow(icon: "shield.checkered", text: "앱 종료·잠자기 시 충전 상태 안전 자동 복구")
+                bulletRow(icon: "shield.checkered", text: "Helper 종료 시 기본 충전 상태로 자동 복구")
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
@@ -445,7 +495,7 @@ private struct PopoverContentView: View {
 
             Spacer()
 
-            Button("안전 종료") {
+            Button(vm.usesNativeLimit ? "종료" : "안전 종료") {
                 vm.quitSafely()
             }
             .font(.caption)

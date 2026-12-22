@@ -284,13 +284,13 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
                     )
                 }
             } catch SMCError.callFailed(_, let kr) where kr == notPrivileged {
-                // Key exists in SMC firmware but requires root (e.g. bfF0/bfD0/bfE0 on macOS 27+)
-                available.insert(key)
+                // Key exists but macOS refuses access (e.g. bfF0/bfD0/bfE0 on macOS 27+),
+                // so it must not count as usable.
                 snapshots.append(
                     SMCKeyInfoSnapshot(
                         key: key,
                         dataSize: 0,
-                        dataType: "root",
+                        dataType: "restricted",
                         valueHex: nil
                     )
                 )
@@ -455,6 +455,14 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
         guard !readings.isEmpty else { return nil }
         let avg = readings.reduce(0, +) / Double(readings.count)
         return (avg * 10.0).rounded() / 10.0
+    }
+
+    /// Live battery current, positive while charging. IORegistry refreshes its copy only about once a minute.
+    public func readBatteryCurrentMA() -> Int? {
+        guard let (info, bytes) = try? readBytes("B0AC"), bytes.count == 2,
+              Self.decodeFourCC(info.dataType).trimmingCharacters(in: .whitespaces) == "si16"
+        else { return nil }
+        return Int(Int16(bitPattern: UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)))
     }
 
     public func readFirmwareChargeLimit() -> (active: Bool, lower: Int, upper: Int)? {

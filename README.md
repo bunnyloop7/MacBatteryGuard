@@ -2,11 +2,26 @@
 
 Apple Silicon MacBook(M1–M4+, macOS Sequoia / Tahoe / 27+)의 **배터리 수명 극대화**와 **코딩 에이전트 실행 중 절전 방지**를 하나로 통합한 네이티브 SwiftUI 메뉴바 앱입니다.
 
-> A native SwiftUI macOS menu bar utility for Apple Silicon battery longevity (**Auto-Optimal 70–80% Sailing, Thermal Guard, Plugged-in Calibration, One-Click Top Up**) paired with **Coding Agent Sleep Prevention** (`caffeinate -ims`).
+> A native SwiftUI macOS menu bar utility for Apple Silicon battery longevity (**Auto-Optimal 70–80% Sailing, Thermal Guard, Plugged-in Calibration, One-Click Top Up**) paired with **Coding Agent Sleep Prevention** (`caffeinate -ims`). On macOS 27+ it controls the charge limit built into macOS (80–100%), with no root helper.
 
 ---
 
 ## 주요 기능 (Features)
+
+충전 제어 방식은 macOS 버전에 따라 자동으로 정해집니다.
+
+| | macOS 27 이상 | macOS 26 이하 |
+| :--- | :--- | :--- |
+| 충전 제한 | `80%–100%` (macOS에 있는 충전 제한 기능을 앱에서 변경) | `50%–100%` (SMC 직접 제어) |
+| Root Helper 설치 | 필요 없음 | 필요 |
+| 앱 종료 후 | macOS가 제한을 계속 유지 | Helper가 계속 제어 (앱의 "안전 종료"는 기본 충전 상태로 복원) |
+| Top Up (100%) | 지원 | 지원 |
+| Sailing · 발열 보호 · 캘리브레이션 · MagSafe LED | 지원 안 함 | 지원 |
+
+macOS 27부터는 충전용 SMC 키가 막혀 있어 아래 1·2번 기능은 macOS 26 이하에서만 동작합니다. macOS 27 이상에서는 다음과 같이 동작합니다.
+- 잔량이 제한보다 높으면 충전기를 꽂아도 제한까지 배터리를 먼저 사용합니다.
+- Top Up은 100% 충전 후 충전기를 빼거나 앱을 종료하면 이전 제한으로 돌아갑니다.
+- 다른 배터리 제한 앱이 실행 중이면 제한을 바꾸지 않고 알려 주며, 바꾼 직후 다른 값으로 덮어써져도 알려 줍니다.
 
 ### 1. 오토 수명 최적화 모드 (Auto-Optimal Mode — 기본)
 리튬이온 배터리 노화의 3대 원인(**고전압 유지 · 고온 충전 · 미세 재충전 반복**)을 자동으로 차단합니다.
@@ -34,7 +49,7 @@ Apple Silicon MacBook(M1–M4+, macOS Sequoia / Tahoe / 27+)의 **배터리 수�
 
 | 세대 | 충전 제어 SMC 키 | 강제 방전(어댑터 차단) 키 | 온도 센서 / LED |
 | :--- | :--- | :--- | :--- |
-| **macOS 27+ (예: M4 Pro)** | `bfF0` / `bfD0` / `bfE0` (펌웨어 히스테리시스) | `CHIE` (`0x00` / `0x08`) | `TB0T`/`TB1T`/`TB2T`, `ACLC` |
+| **macOS 27+ (예: M4 Pro)** | 사용 안 함 (macOS 충전 제한 이용) | 사용 안 함 | `TB0T`/`TB1T`/`TB2T` |
 | **macOS Tahoe** | `CHTE` (4-byte) | `CHIE` (`0x00` / `0x08`) | `TB0T`/`TB1T`/`TB2T`, `ACLC` |
 | **Legacy Apple Silicon** | `CH0B` + `CH0C` (1-byte) | `CH0I` / `CH0J` (`0x00` / `0x01`) | `AppleSmartBattery`, `ACLC` |
 
@@ -45,7 +60,7 @@ Apple Silicon MacBook(M1–M4+, macOS Sequoia / Tahoe / 27+)의 **배터리 수�
 ```text
 Sources/
 ├── CSMC/                   # 80-byte C ABI AppleSMC struct definitions (_Static_assert verified)
-├── MacBatteryGuardCore/    # SMCClient, BatteryTelemetry, BatteryPolicyEngine, AgentAwakeGuard, IPC
+├── MacBatteryGuardCore/    # NativeChargeLimit (macOS 27+), SMCClient, BatteryTelemetry, BatteryPolicyEngine, AgentAwakeGuard, IPC
 ├── MacBatteryGuardDaemon/  # macbatteryguardd (root LaunchDaemon + probe/status/selftest CLI)
 └── MacBatteryGuardApp/     # Native SwiftUI MenuBarExtra GUI (unprivileged)
 scripts/
@@ -72,8 +87,8 @@ bash scripts/build-app.sh
 cp -R dist/MacBatteryGuard.app /Applications/
 ```
 
-### 3. Root Helper 데몬 설치 (최초 1회)
-실제 SMC 충전 제어를 위해 LaunchDaemon을 설치합니다:
+### 3. Root Helper 데몬 설치 (macOS 26 이하만, 최초 1회)
+macOS 27 이상에서는 이 단계가 필요 없습니다. macOS 26 이하에서는 실제 SMC 충전 제어를 위해 LaunchDaemon을 설치합니다:
 ```zsh
 sudo bash scripts/install-helper.sh
 ```
@@ -86,8 +101,8 @@ sudo bash scripts/uninstall-helper.sh
 ---
 
 ## 주의 사항 (Important Notes)
-- **충돌 앱 종료:** `AlDente`, `BatFi`, `batt` 등 다른 SMC 충전 제한 앱과 동시에 실행하면 SMC 키가 충돌합니다. `MacBatteryGuard`를 사용할 때는 기존 충전 제한 앱을 종료(또는 제거)해 주세요.
-- **macOS 기본 옵션:** `시스템 설정 → 배터리 → 배터리 성능 상태 (ⓘ)`에서 **최적화된 배터리 충전**을 끄면 충전 제한과 충돌하지 않습니다.
+- **충돌 앱 종료:** `AlDente`, `BatFi`, `batt` 등 다른 충전 제한 앱과 동시에 실행하면 서로 설정을 덮어씁니다. `MacBatteryGuard`를 사용할 때는 기존 충전 제한 앱을 종료(또는 제거)해 주세요.
+- **macOS 기본 옵션 (macOS 26 이하):** `시스템 설정 → 배터리 → 배터리 성능 상태 (ⓘ)`에서 **최적화된 배터리 충전**을 끄면 충전 제한과 충돌하지 않습니다.
 
 ## License
 MIT License — see [LICENSE](LICENSE).

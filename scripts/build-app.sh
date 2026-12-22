@@ -53,4 +53,4 @@ codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
 
 echo "==> Built: $APP_DIR"
 echo "    To install GUI app: cp -R \"$APP_DIR\" /Applications/"
-echo "    To install root helper: sudo bash \"$ROOT_DIR/scripts/install-helper.sh\""
+echo "    To install root helper (macOS 26 or earlier only): sudo bash \"$ROOT_DIR/scripts/install-helper.sh\""

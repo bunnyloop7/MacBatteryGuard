@@ -221,6 +221,13 @@ if subcommand == "probe" {
         if let fw = fwLimit {
             print("Firmware Limit  : active=\(fw.active), lower=\(fw.lower)%, upper=\(fw.upper)%")
         }
+        let native = NativeChargeLimitClient()
+        if native.isSupported {
+            let state = try native.readState()
+            print("macOS Limit     : \(state.effectiveLimit)% (enforced=\(state.isEnforced), options=\(native.availableLimits()))")
+        } else {
+            print("macOS Limit     : not available")
+        }
         print("Probed SMC Keys (\(caps.probedKeys.count)):")
         for key in caps.probedKeys {
             print("  - \(key.key) [type=\(key.dataType), size=\(key.dataSize)] = 0x\(key.valueHex ?? "")")

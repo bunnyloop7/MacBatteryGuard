@@ -142,6 +142,75 @@ enum SelfTestRunner {
             "Manual custom limits and one-click reset to Auto-Optimal"
         )
 
+        // 9. macOS charge limit: Top Up session and display state
+        let limit80 = NativeLimitState(target: 80, isEnforced: true)
+        let noLimit = NativeLimitState(target: 80, isEnforced: false)
+        let topUp = TopUpSession(restoreLimit: 80)
+        let fullTopUp = TopUpSession(restoreLimit: 80, reachedFull: true)
+        check(
+            topUp.next(snapshot: makeSnapshot(pct: 90), limit: noLimit) == .keep(topUp)
+                && topUp.next(snapshot: makeSnapshot(pct: 90, charging: false, ac: false), limit: noLimit) == .keep(topUp)
+                && topUp.next(snapshot: makeSnapshot(pct: 100, charging: false), limit: noLimit) == .keep(fullTopUp)
+                && fullTopUp.next(snapshot: makeSnapshot(pct: 99, charging: false, ac: false), limit: noLimit) == .restore(80),
+            "macOS limit: Top Up returns to the previous limit only after full charge and unplug"
+        )
+        check(
+            topUp.next(snapshot: makeSnapshot(pct: 90), limit: limit80) == .superseded
+                && fullTopUp.next(snapshot: makeSnapshot(pct: 99, ac: false), limit: limit80) == .superseded,
+            "macOS limit: Top Up yields when the limit was changed elsewhere"
+        )
+        check(
+            NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false), limit: 80) == .drainingToLimit
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 80, charging: false), limit: 80) == .holding
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 70, charging: false), limit: 80) == .waiting
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 70), limit: 80) == .charging
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 100, charging: false), limit: 100) == .full
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false, ac: false), limit: 80) == .onBattery,
+            "macOS limit: display state follows charge, limit and power source"
+        )
+
+        // 10. Out-of-range limits never reach macOS, and older settings files still load
+        var rejected = true
+        for value in [0, 79, 101, 300] {
+            do { try NativeChargeLimitClient().setLimit(value); rejected = false }
+            catch NativeChargeLimitError.outOfRange { continue }
+            catch { rejected = false }
+        }
+        check(rejected, "macOS limit: values outside 80-100% are refused before any request")
+
+        let coder = JSONEncoder()
+        let oldFile = try? coder.encode(AppSettings())
+        var withTopUp = AppSettings()
+        withTopUp.topUp = fullTopUp
+        let decodedOld = oldFile.flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
+        let decodedNew = (try? coder.encode(withTopUp)).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
+        check(
+            oldFile.map { !String(decoding: $0, as: UTF8.self).contains("topUp") } == true
+                && decodedOld == AppSettings() && decodedNew == withTopUp,
+            "Settings without a Top Up entry load, and a saved Top Up survives a restart"
+        )
+
+        // 11. Process matching for other battery apps and watched CLIs
+        check(
+            ConflictDetector.detectRunningConflicts(in: [
+                "/Applications/AlDente.app/Contents/MacOS/AlDente", "/opt/homebrew/bin/batt",
+                "/Library/PrivilegedHelperTools/com.apphousekitchen.aldente-pro.helper"
+            ]) == ["AlDente", "batt"]
+                && ConflictDetector.detectRunningConflicts(in: ["/usr/bin/battery-notes", "/tmp/AlDente.txt", ""]).isEmpty,
+            "Conflict detection matches battery apps by exact name only"
+        )
+        check(
+            ProcessInspector.activeCLIProcesses(matching: ["codex", "claude", "agy"], in: [
+                "/opt/homebrew/bin/codex-aarch64", "/usr/local/bin/antigravity-cli",
+                "/Applications/Claude.app/Contents/MacOS/Claude", "/usr/bin/vim"
+            ]) == ["agy", "codex"],
+            "Agent detection finds watched CLIs and ignores desktop apps"
+        )
+        check(
+            ProcessInspector.runningExecutablePaths().contains { $0.hasSuffix("/macbatteryguardd") },
+            "Process scan covers every running process, including this one"
+        )
+
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
     }
