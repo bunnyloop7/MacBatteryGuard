@@ -330,6 +330,14 @@ enum SelfTestRunner {
             "\(reached) \(rested) \(floor) \(mac.percentage)"
         )
 
+        // A raised limit is charged to at once, also while Sailing rests
+        mac = SimulatedMac(percentage: 60)
+        for _ in 0..<5 { mac.round(low) }
+        var raised = low
+        raised.manualUpperLimit = 65
+        for _ in 0..<10 { mac.round(raised) }
+        check(mac.percentage == 65, "Helper: raising the limit charges to the new one", "\(mac.percentage)")
+
         // Above the limit: down to it by default, or left alone
         mac = SimulatedMac(percentage: 90)
         for _ in 0..<50 { mac.round(low) }

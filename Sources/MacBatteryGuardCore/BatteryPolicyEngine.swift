@@ -53,6 +53,7 @@ public struct BatteryPolicyEngine: Sendable {
     public private(set) var holdTarget: Int?
     /// Cutting the adapter off looks the same as unplugging it, so remember who did it.
     private var isCuttingAdapter = false
+    private var lastUpperLimit: Int?
 
     public init(lastCalibrationDate: Date? = nil) {
         self.lastCalibrationCompletedDate = lastCalibrationDate
@@ -143,6 +144,9 @@ public struct BatteryPolicyEngine: Sendable {
         now: Date
     ) -> PolicyDecision {
         let policy = settings.effectivePolicy
+        // Someone who raises the limit wants the battery to charge to it, not to rest at the old one.
+        if let lastUpperLimit, policy.upperLimit > lastUpperLimit { isSailingResting = false }
+        lastUpperLimit = policy.upperLimit
         let calibrationDue = isCalibrationDue(
             intervalDays: policy.calibrationIntervalDays,
             lastDate: lastCalibrationCompletedDate ?? settings.lastCalibrationDate,
