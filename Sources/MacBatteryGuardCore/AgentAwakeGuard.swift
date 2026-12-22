@@ -32,20 +32,20 @@ public enum ConflictDetector {
     ]
 
     /// Detects other battery-charge-limiting apps or daemons that could conflict on SMC keys.
-    public static func detectRunningConflicts() -> [String] {
-        let paths = ProcessInspector.runningExecutablePaths()
+    public static func detectRunningConflicts(
+        in paths: [String] = ProcessInspector.runningExecutablePaths()
+    ) -> [String] {
+        let targets = knownConflictNames.map { (name: $0, base: $0.lowercased()[...], app: "\($0.lowercased()).app"[...]) }
         var found = Set<String>()
         for path in paths {
-            let base = (path as NSString).lastPathComponent
-            if base.localizedCaseInsensitiveContains("aldente-pro.helper") {
+            let parts = path.lowercased().split(separator: "/")
+            guard let base = parts.last else { continue }
+            if base.hasSuffix("aldente-pro.helper") {
                 found.insert("AlDente")
                 continue
             }
-            for target in knownConflictNames {
-                if base.caseInsensitiveCompare(target) == .orderedSame
-                    || path.localizedCaseInsensitiveContains("/\(target).app/") {
-                    found.insert(target)
-                }
+            for target in targets where base == target.base || parts.contains(target.app) {
+                found.insert(target.name)
             }
         }
         return found.sorted()
@@ -59,9 +59,10 @@ public enum ProcessInspector {
         guard estimatedCount > 0 else { return [] }
         let capacity = Int(estimatedCount) + 64
         var pids = [pid_t](repeating: 0, count: capacity)
-        let bytesReturned = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
-        guard bytesReturned > 0 else { return [] }
-        let actualCount = Int(bytesReturned) / MemoryLayout<pid_t>.stride
+        // Returns the number of PIDs, not bytes.
+        let returnedCount = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
+        guard returnedCount > 0 else { return [] }
+        let actualCount = min(Int(returnedCount), capacity)
 
         var paths: [String] = []
         paths.reserveCapacity(actualCount)
@@ -83,25 +84,31 @@ public enum ProcessInspector {
 
     /// Finds currently running CLI processes matching `watchedNames`,
     /// intentionally excluding GUI `.app` bundles under `/Applications/` so idle GUIs do not prevent sleep.
-    public static func activeCLIProcesses(matching watchedNames: [String]) -> [String] {
+    public static func activeCLIProcesses(
+        matching watchedNames: [String],
+        in paths: [String]? = nil
+    ) -> [String] {
         guard !watchedNames.isEmpty else { return [] }
         let normalizedTargets = Set(watchedNames.map { $0.lowercased() })
-        let paths = runningExecutablePaths()
         var active = Set<String>()
 
-        for path in paths {
+        for path in paths ?? runningExecutablePaths() {
+            let base = path.split(separator: "/").last?.lowercased() ?? ""
+            let match: String
+            if normalizedTargets.contains(base) {
+                match = base
+            } else if base == "antigravity-cli" && normalizedTargets.contains("agy") {
+                match = "agy"
+            } else if base.hasPrefix("codex") && normalizedTargets.contains("codex") {
+                match = "codex"
+            } else {
+                continue
+            }
             // Ignore desktop GUI apps sitting idle in /Applications
             if path.hasPrefix("/Applications/") || path.contains(".app/Contents/MacOS/") {
                 continue
             }
-            let base = (path as NSString).lastPathComponent.lowercased()
-            if normalizedTargets.contains(base) {
-                active.insert(base)
-            } else if base == "antigravity-cli" && normalizedTargets.contains("agy") {
-                active.insert("agy")
-            } else if base.hasPrefix("codex") && normalizedTargets.contains("codex") {
-                active.insert("codex")
-            }
+            active.insert(match)
         }
         return active.sorted()
     }
@@ -122,12 +129,17 @@ public final class AgentAwakeGuard: @unchecked Sendable {
     }
 
     @discardableResult
-    public func tick(settings: AgentAwakeSettings, forceAwake: Bool = false, now: Date = Date()) -> AgentAwakeStatus {
+    public func tick(
+        settings: AgentAwakeSettings,
+        forceAwake: Bool = false,
+        now: Date = Date(),
+        runningPaths: [String]? = nil
+    ) -> AgentAwakeStatus {
         lock.lock()
         defer { lock.unlock() }
 
         let active = settings.enabled
-            ? ProcessInspector.activeCLIProcesses(matching: settings.watchedProcesses)
+            ? ProcessInspector.activeCLIProcesses(matching: settings.watchedProcesses, in: runningPaths)
             : []
 
         let hasLiveDemand = forceAwake || settings.manualKeepAwake || !active.isEmpty
@@ -179,7 +191,8 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         // -i (prevent idle system sleep), -m (prevent disk sleep), -s (prevent system sleep on AC).
         // Deliberately omits -d so the screen can still turn off black.
-        proc.arguments = ["-ims"]
+        // -w ends caffeinate with this app, even after a crash.
+        proc.arguments = ["-ims", "-w", "\(getpid())"]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
