@@ -11,6 +11,8 @@ final class AppViewModel: ObservableObject {
     @Published var capabilities: SMCCapabilities?
     @Published var decision: PolicyDecision?
     @Published var awakeStatus: AgentAwakeStatus = AgentAwakeStatus()
+    /// Why sleep prevention is paused, or why the last session ended.
+    @Published private(set) var awakeNotice: String?
     @Published var conflicts: [String] = []
     @Published var helperConnected: Bool = false
     @Published var helperRunningAsRoot: Bool = false
@@ -36,6 +38,9 @@ final class AppViewModel: ObservableObject {
     private let telemetry: BatteryTelemetryReader
     private let ipc = HelperIPCClient()
     private let awakeGuard = AgentAwakeGuard()
+    private let agentMonitor = AgentActivityMonitor()
+    /// Kept until the next session, so the user can see why the last one ended.
+    private var sessionNotice: String?
     private var previewEngine = BatteryPolicyEngine()
     private var timer: Timer?
 
@@ -88,9 +93,11 @@ final class AppViewModel: ObservableObject {
         let currentSettings = settings
         let localTelemetry = telemetry
         let localCaps = capabilities
+        let monitor = agentMonitor
 
         Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
+            let working = Self.workingAgents(monitor, currentSettings.agentAwake, ProcessInspector.runningProcesses())
             if let resp = try? ipcClient.send(.status), resp.ok, let status = resp.status {
                 await MainActor.run {
                     self.helperConnected = true
@@ -100,11 +107,7 @@ final class AppViewModel: ObservableObject {
                     self.decision = status.decision
                     self.conflicts = status.conflicts
                     self.lastError = status.lastHardwareError
-                    let calibrating = status.decision.calibrationStage != .idle
-                    self.awakeStatus = self.awakeGuard.tick(
-                        settings: self.settings.agentAwake,
-                        forceAwake: calibrating
-                    )
+                    self.updateAwake(workingAgents: working)
                 }
             } else {
                 let snap = try? localTelemetry.readSnapshot()
@@ -121,10 +124,7 @@ final class AppViewModel: ObservableObject {
                             )
                         }
                     }
-                    self.awakeStatus = self.awakeGuard.tick(
-                        settings: self.settings.agentAwake,
-                        forceAwake: false
-                    )
+                    self.updateAwake(workingAgents: working)
                 }
             }
         }
@@ -132,11 +132,68 @@ final class AppViewModel: ObservableObject {
 
     func persistAndSyncSettings() {
         try? settingsStore.save(settings)
-        awakeStatus = awakeGuard.tick(
-            settings: settings.agentAwake,
-            forceAwake: decision?.calibrationStage != .idle && decision != nil
-        )
+        updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
         sendHelperCommand(.applySettings(settings))
+    }
+
+    // MARK: - Sleep Prevention
+
+    /// nil hours keep the Mac awake until the user stops it.
+    func startAwakeSession(hours: Int?) {
+        sessionNotice = nil
+        settings.agentAwake.session = AwakeSession(
+            until: hours.map { Date().addingTimeInterval(Double($0) * 3600) },
+            includesLid: settings.agentAwake.coversLid ?? true
+        )
+        persistAndSyncSettings()
+    }
+
+    func stopAwakeSession() {
+        sessionNotice = nil
+        settings.agentAwake.session = nil
+        persistAndSyncSettings()
+    }
+
+    func setCoversLid(_ covers: Bool) {
+        settings.agentAwake.coversLid = covers
+        settings.agentAwake.session?.includesLid = covers
+        persistAndSyncSettings()
+    }
+
+    nonisolated private static func workingAgents(
+        _ monitor: AgentActivityMonitor, _ awake: AgentAwakeSettings, _ processes: [RunningProcess]
+    ) -> [String] {
+        awake.enabled ? monitor.workingAgents(among: awake.watchedProcesses, processes: processes) : []
+    }
+
+    private func updateAwake(workingAgents: [String]) {
+        let block = settings.agentAwake.block(
+            percentage: snapshot.percentage,
+            onBattery: !snapshot.externalConnected,
+            overheated: ProcessInfo.processInfo.thermalState == .critical
+        )
+        if let session = settings.agentAwake.session, block != nil || session.isExpired(at: Date()) {
+            saveSettings { $0.agentAwake.session = nil }
+            let time = Date().formatted(date: .omitted, time: .shortened)
+            sessionNotice = "\(time) \(block.map(Self.reason) ?? "정한 시간이 지나") 절전 방지를 껐습니다."
+        }
+        let paused = workingAgents.isEmpty ? nil : block.map { "\(Self.reason($0)) 작업 중에도 절전을 막지 않습니다." }
+        let notice = paused ?? sessionNotice
+        if awakeNotice != notice { awakeNotice = notice }
+        let status = awakeGuard.tick(
+            settings: settings.agentAwake,
+            workingAgents: block == nil ? workingAgents : [],
+            forceAwake: decision != nil && decision?.calibrationStage != .idle
+        )
+        if awakeStatus != status { awakeStatus = status }
+    }
+
+    private static func reason(_ block: AwakeBlock) -> String {
+        switch block {
+        case .overheated: return "맥이 너무 뜨거워"
+        case .lowBattery(let limit): return "배터리가 \(limit)% 이하라"
+        case .unplugged: return "충전기가 빠져"
+        }
     }
 
     func setMode(_ mode: BatteryControlMode) {
@@ -221,8 +278,10 @@ final class AppViewModel: ObservableObject {
 
     /// Runs for every normal exit (quit button, logout, shutdown). The limit itself stays with macOS;
     /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
+    /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
-        awakeGuard.stopCaffeinate()
+        awakeGuard.stop()
+        saveSettings { $0.agentAwake.session = nil }
         guard usesNativeLimit, let session = settings.topUp, conflicts.isEmpty else { return }
         if (try? nativeClient.setLimit(session.restoreLimit)) != nil {
             saveTopUp(nil)
@@ -246,20 +305,23 @@ final class AppViewModel: ObservableObject {
         let epoch = nativeEpoch
         let client = nativeClient
         let reader = telemetry
+        let monitor = agentMonitor
+        let awake = settings.agentAwake
         Task.detached(priority: .utility) { [weak self] in
-            let paths = ProcessInspector.runningExecutablePaths()
-            let found = ConflictDetector.detectRunningConflicts(in: paths)
+            let processes = ProcessInspector.runningProcesses()
+            let found = ConflictDetector.detectRunningConflicts(in: processes.map(\.path))
+            let working = Self.workingAgents(monitor, awake, processes)
             let snap = try? reader.readSnapshot()
             let limit = try? client.readState()
             await self?.applyNativeRefresh(
-                snapshot: snap, limit: limit, conflicts: found, runningPaths: paths, epoch: epoch
+                snapshot: snap, limit: limit, conflicts: found, workingAgents: working, epoch: epoch
             )
         }
     }
 
     private func applyNativeRefresh(
         snapshot newSnapshot: BatterySnapshot?, limit: NativeLimitState?, conflicts found: [String],
-        runningPaths: [String], epoch: Int
+        workingAgents: [String], epoch: Int
     ) {
         // Every assignment below redraws the menu, so publish only what changed.
         if conflicts != found {
@@ -267,8 +329,7 @@ final class AppViewModel: ObservableObject {
             conflicts = found
         }
         if let newSnapshot { snapshot = newSnapshot }
-        let awake = awakeGuard.tick(settings: settings.agentAwake, runningPaths: runningPaths)
-        if awakeStatus != awake { awakeStatus = awake }
+        updateAwake(workingAgents: settings.agentAwake.enabled ? workingAgents : [])
 
         guard epoch == nativeEpoch, !isApplyingLimit else { return }
         let wasReadable = nativeLimit != nil

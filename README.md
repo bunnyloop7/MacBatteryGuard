@@ -2,7 +2,7 @@
 
 Apple Silicon MacBook(M1–M4+, macOS Sequoia / Tahoe / 27+)의 **배터리 수명 극대화**와 **코딩 에이전트 실행 중 절전 방지**를 하나로 통합한 네이티브 SwiftUI 메뉴바 앱입니다.
 
-> A native SwiftUI macOS menu bar utility for Apple Silicon battery longevity (**Auto-Optimal 70–80% Sailing, Thermal Guard, Plugged-in Calibration, One-Click Top Up**) paired with **Coding Agent Sleep Prevention** (`caffeinate -ims`). On macOS 27+ it controls the charge limit built into macOS (80–100%), with no root helper.
+> A native SwiftUI macOS menu bar utility for Apple Silicon battery longevity (**Auto-Optimal 70–80% Sailing, Thermal Guard, Plugged-in Calibration, One-Click Top Up**) paired with **Coding Agent Sleep Prevention** that follows running prompts in desktop apps and CLIs, and an optional lid-closed mode. On macOS 27+ it controls the charge limit built into macOS (80–100%), with no root helper.
 
 ---
 
@@ -37,10 +37,15 @@ macOS 27부터는 충전용 SMC 키가 막혀 있어 아래 1·2번 기능은 ma
 - 언제든 **"오토 최적값 복원"** 버튼으로 추천 세팅 복구
 
 ### 3. 코딩 에이전트 절전 방지 (Coding Agent Awake Guard)
-- 감시 대상 CLI(`codex`, `claude`, `agy`, `opencode`, `kiro-cli`)가 **실제로 실행 중일 때만** `caffeinate -ims`를 활성화
-- **`-d` 옵션을 제외하여 화면은 정상적으로 까맣게 꺼지고**, CPU·네트워크·에이전트 작업만 계속 유지
-- `/Applications/*.app` 데스크톱 GUI 앱이 단순히 떠 있는 유휴 상태는 의도적으로 무시
-- GUI 프롬프트 작업용 **수동 절전 방지** 토글도 제공
+- Codex, Claude Code, Antigravity, OpenCode, Kiro가 **프롬프트를 실행하는 동안에만** 절전을 막습니다. 데스크톱 앱과 터미널을 모두 감지하고, 앱을 켜 두기만 한 상태는 세지 않습니다.
+- 각 프로그램이 디스크에 남기는 작업 시작·종료 표시만 읽습니다. 대화 내용은 읽거나 저장하지 않습니다. 한 시간 동안 새 기록이 없는 작업은 멈춘 것으로 봅니다.
+- **화면은 평소처럼 까맣게 꺼지고**, CPU·네트워크·에이전트 작업만 계속 유지합니다 (`caffeinate -ims`).
+
+### 4. 직접 절전 방지 (덮개를 닫아도 유지)
+- **1~12시간** 중에서 고르거나, 직접 끌 때까지 **계속** 절전을 막습니다.
+- "덮개를 닫아도 잠들지 않기"를 켜면 맥북을 덮어도 작업이 이어집니다. 관리자 권한이나 Helper는 필요 없습니다.
+- 앱을 종료하거나 앱이 비정상 종료되면 덮개 동작은 원래대로 돌아갑니다.
+- 배터리가 정한 값(기본 20%) 이하로 떨어지거나, 맥이 과열되거나, (선택) 충전기가 빠지면 절전 방지를 끕니다. 자동 절전 방지에도 같은 기준을 씁니다.
 
 ---
 
@@ -61,7 +66,7 @@ macOS 27부터는 충전용 SMC 키가 막혀 있어 아래 1·2번 기능은 ma
 ```text
 Sources/
 ├── CSMC/                   # 80-byte C ABI AppleSMC struct definitions (_Static_assert verified)
-├── MacBatteryGuardCore/    # NativeChargeLimit (macOS 27+), SMCClient, BatteryTelemetry, BatteryPolicyEngine, AgentAwakeGuard, IPC
+├── MacBatteryGuardCore/    # NativeChargeLimit (macOS 27+), SMCClient, BatteryTelemetry, BatteryPolicyEngine, AgentActivity, AgentAwakeGuard, LidSleepHold, IPC
 ├── MacBatteryGuardDaemon/  # macbatteryguardd (root LaunchDaemon + probe/status/selftest CLI)
 └── MacBatteryGuardApp/     # Native SwiftUI MenuBarExtra GUI (unprivileged)
 scripts/

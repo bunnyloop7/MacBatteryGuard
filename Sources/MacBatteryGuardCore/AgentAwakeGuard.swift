@@ -1,25 +1,17 @@
 import Darwin
 import Foundation
 
-public struct AgentAwakeStatus: Codable, Sendable, Equatable {
-    public let enabled: Bool
-    public let manualKeepAwake: Bool
-    public let activeProcesses: [String]
+public struct AgentAwakeStatus: Sendable, Equatable {
+    /// Raw `CodingAgent` names that are running a prompt.
+    public let workingAgents: [String]
     public let isPreventingSleep: Bool
-    public let caffeinatePID: Int32?
+    /// True while closing the lid does not put the Mac to sleep either.
+    public let isHoldingLid: Bool
 
-    public init(
-        enabled: Bool = true,
-        manualKeepAwake: Bool = false,
-        activeProcesses: [String] = [],
-        isPreventingSleep: Bool = false,
-        caffeinatePID: Int32? = nil
-    ) {
-        self.enabled = enabled
-        self.manualKeepAwake = manualKeepAwake
-        self.activeProcesses = activeProcesses
+    public init(workingAgents: [String] = [], isPreventingSleep: Bool = false, isHoldingLid: Bool = false) {
+        self.workingAgents = workingAgents
         self.isPreventingSleep = isPreventingSleep
-        self.caffeinatePID = caffeinatePID
+        self.isHoldingLid = isHoldingLid
     }
 }
 
@@ -52,9 +44,19 @@ public enum ConflictDetector {
     }
 }
 
+public struct RunningProcess: Sendable, Equatable {
+    public let pid: pid_t
+    public let path: String
+
+    public init(pid: pid_t, path: String) {
+        self.pid = pid
+        self.path = path
+    }
+}
+
 public enum ProcessInspector {
-    /// Returns executable paths of all running processes via Darwin libproc.
-    public static func runningExecutablePaths() -> [String] {
+    /// Returns every running process and its executable path via Darwin libproc.
+    public static func runningProcesses() -> [RunningProcess] {
         let estimatedCount = proc_listallpids(nil, 0)
         guard estimatedCount > 0 else { return [] }
         let capacity = Int(estimatedCount) + 64
@@ -64,8 +66,8 @@ public enum ProcessInspector {
         guard returnedCount > 0 else { return [] }
         let actualCount = min(Int(returnedCount), capacity)
 
-        var paths: [String] = []
-        paths.reserveCapacity(actualCount)
+        var processes: [RunningProcess] = []
+        processes.reserveCapacity(actualCount)
         var pathBuffer = [CChar](repeating: 0, count: 4096)
 
         for i in 0..<actualCount {
@@ -75,80 +77,59 @@ public enum ProcessInspector {
             if len > 0 {
                 let bytes = pathBuffer.prefix(Int(len)).map { UInt8(bitPattern: $0) }
                 if let path = String(bytes: bytes, encoding: .utf8) {
-                    paths.append(path)
+                    processes.append(RunningProcess(pid: pid, path: path))
                 }
             }
         }
-        return paths
+        return processes
     }
 
-    /// Finds currently running CLI processes matching `watchedNames`,
-    /// intentionally excluding GUI `.app` bundles under `/Applications/` so idle GUIs do not prevent sleep.
-    public static func activeCLIProcesses(
-        matching watchedNames: [String],
-        in paths: [String]? = nil
-    ) -> [String] {
-        guard !watchedNames.isEmpty else { return [] }
-        let normalizedTargets = Set(watchedNames.map { $0.lowercased() })
-        var active = Set<String>()
+    public static func runningExecutablePaths() -> [String] {
+        runningProcesses().map(\.path)
+    }
 
-        for path in paths ?? runningExecutablePaths() {
-            let base = path.split(separator: "/").last?.lowercased() ?? ""
-            let match: String
-            if normalizedTargets.contains(base) {
-                match = base
-            } else if base == "antigravity-cli" && normalizedTargets.contains("agy") {
-                match = "agy"
-            } else if base.hasPrefix("codex") && normalizedTargets.contains("codex") {
-                match = "codex"
-            } else {
-                continue
-            }
-            // Ignore desktop GUI apps sitting idle in /Applications
-            if path.hasPrefix("/Applications/") || path.contains(".app/Contents/MacOS/") {
-                continue
-            }
-            active.insert(match)
-        }
-        return active.sorted()
+    /// When a process of the same user started.
+    @Sendable public static func startTime(of pid: pid_t) -> Date? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1e6)
     }
 }
 
 /// Keeps the Mac's CPU and network awake (`caffeinate -ims`, allowing the display to turn off black)
-/// ONLY while watched coding-agent CLIs are actively running (or manual keep-awake is toggled on).
+/// while a coding agent works or the user asked for it, and with the lid closed when asked for that too.
 public final class AgentAwakeGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var caffeinateProcess: Process?
+    private var lidProcess: Process?
+    /// Keeps macOS from slowing down this app's timer, which ends the session and watches the battery.
+    private var activity: NSObjectProtocol?
     private var lastActivityTime: Date?
-    private var lastStatus = AgentAwakeStatus()
 
     public init() {}
 
     deinit {
-        stopCaffeinate()
+        stop()
     }
 
+    /// `workingAgents` must already be empty when sleep prevention is blocked.
     @discardableResult
     public func tick(
         settings: AgentAwakeSettings,
+        workingAgents: [String],
         forceAwake: Bool = false,
-        now: Date = Date(),
-        runningPaths: [String]? = nil
+        now: Date = Date()
     ) -> AgentAwakeStatus {
         lock.lock()
         defer { lock.unlock() }
 
-        let active = settings.enabled
-            ? ProcessInspector.activeCLIProcesses(matching: settings.watchedProcesses, in: runningPaths)
-            : []
-
-        let hasLiveDemand = forceAwake || settings.manualKeepAwake || !active.isEmpty
-        if hasLiveDemand {
+        let session = settings.session.flatMap { $0.isExpired(at: now) ? nil : $0 }
+        if forceAwake || session != nil || !workingAgents.isEmpty {
             lastActivityTime = now
             ensureCaffeinateRunningLocked()
         } else if let last = lastActivityTime {
-            let elapsed = now.timeIntervalSince(last)
-            if elapsed >= Double(max(0, settings.graceSeconds)) {
+            if now.timeIntervalSince(last) >= Double(max(0, settings.graceSeconds)) {
                 stopCaffeinateLocked()
                 lastActivityTime = nil
             }
@@ -156,31 +137,24 @@ public final class AgentAwakeGuard: @unchecked Sendable {
             stopCaffeinateLocked()
         }
 
-        let runningPID: Int32? = (caffeinateProcess?.isRunning == true)
-            ? caffeinateProcess?.processIdentifier
-            : nil
+        if session?.includesLid == true {
+            if lidProcess?.isRunning != true { lidProcess = LidSleepHold.startHolder() }
+        } else {
+            stopLidHoldLocked()
+        }
 
-        let status = AgentAwakeStatus(
-            enabled: settings.enabled,
-            manualKeepAwake: settings.manualKeepAwake,
-            activeProcesses: active,
-            isPreventingSleep: runningPID != nil,
-            caffeinatePID: runningPID
+        return AgentAwakeStatus(
+            workingAgents: workingAgents,
+            isPreventingSleep: caffeinateProcess?.isRunning == true,
+            isHoldingLid: lidProcess?.isRunning == true
         )
-        lastStatus = status
-        return status
     }
 
-    public func currentStatus() -> AgentAwakeStatus {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastStatus
-    }
-
-    public func stopCaffeinate() {
+    public func stop() {
         lock.lock()
         defer { lock.unlock() }
         stopCaffeinateLocked()
+        stopLidHoldLocked()
     }
 
     private func ensureCaffeinateRunningLocked() {
@@ -201,6 +175,11 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         } catch {
             caffeinateProcess = nil
         }
+        if activity == nil {
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep, reason: "Preventing sleep"
+            )
+        }
     }
 
     private func stopCaffeinateLocked() {
@@ -211,5 +190,20 @@ public final class AgentAwakeGuard: @unchecked Sendable {
             }
             caffeinateProcess = nil
         }
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+    }
+
+    private func stopLidHoldLocked() {
+        guard let proc = lidProcess else { return }
+        if proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+        }
+        lidProcess = nil
+        // Covers a holder that was killed before it could clean up.
+        LidSleepHold.setLidSleepDisabled(false)
     }
 }

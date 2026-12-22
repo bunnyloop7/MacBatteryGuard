@@ -1,5 +1,6 @@
 import Foundation
 import MacBatteryGuardCore
+import SQLite3
 
 enum SelfTestRunner {
     private static func makeSnapshot(
@@ -203,7 +204,7 @@ enum SelfTestRunner {
             "macOS limit: a changed limit goes back to the user's choice, and an unset choice changes nothing"
         )
 
-        // 11. Process matching for other battery apps and watched CLIs
+        // 11. Process matching for other battery apps
         check(
             ConflictDetector.detectRunningConflicts(in: [
                 "/Applications/AlDente.app/Contents/MacOS/AlDente", "/opt/homebrew/bin/batt",
@@ -213,18 +214,188 @@ enum SelfTestRunner {
             "Conflict detection matches battery apps by exact name only"
         )
         check(
-            ProcessInspector.activeCLIProcesses(matching: ["codex", "claude", "agy"], in: [
-                "/opt/homebrew/bin/codex-aarch64", "/usr/local/bin/antigravity-cli",
-                "/Applications/Claude.app/Contents/MacOS/Claude", "/usr/bin/vim"
-            ]) == ["agy", "codex"],
-            "Agent detection finds watched CLIs and ignores desktop apps"
-        )
-        check(
             ProcessInspector.runningExecutablePaths().contains { $0.hasSuffix("/macbatteryguardd") },
             "Process scan covers every running process, including this one"
         )
 
+        // 12. Coding agents: only a running prompt counts, in desktop apps and CLIs alike
+        checkAgentActivity(check)
+
+        // 13. Sleep prevention sessions and the reasons to end them
+        let awake = AgentAwakeSettings()
+        var careful = awake
+        careful.stopsOnBattery = true
+        var fearless = awake
+        fearless.lowBatteryStop = 0
+        check(
+            awake.block(percentage: 20, onBattery: true, overheated: false) == .lowBattery(20)
+                && awake.block(percentage: 21, onBattery: true, overheated: false) == nil
+                && awake.block(percentage: 5, onBattery: false, overheated: false) == nil
+                && awake.block(percentage: 0, onBattery: true, overheated: false) == nil
+                && awake.block(percentage: 90, onBattery: false, overheated: true) == .overheated
+                && careful.block(percentage: 90, onBattery: true, overheated: false) == .unplugged
+                && careful.block(percentage: 90, onBattery: false, overheated: false) == nil
+                && fearless.block(percentage: 3, onBattery: true, overheated: false) == nil,
+            "Sleep prevention yields to low battery, unplugging and overheating"
+        )
+        let start = Date()
+        check(
+            !AwakeSession(until: start.addingTimeInterval(3600)).isExpired(at: start.addingTimeInterval(3599))
+                && AwakeSession(until: start.addingTimeInterval(3600)).isExpired(at: start.addingTimeInterval(3600))
+                && !AwakeSession(until: nil).isExpired(at: .distantFuture),
+            "A timed session ends on time, and an unlimited one never does"
+        )
+        let earlier = #"{"enabled":true,"graceSeconds":10,"manualKeepAwake":true,"watchedProcesses":["codex"]}"#
+        check(
+            (try? JSONDecoder().decode(AgentAwakeSettings.self, from: Data(earlier.utf8)))
+                == AgentAwakeSettings(watchedProcesses: ["codex"]),
+            "Sleep prevention settings from earlier versions still load"
+        )
+
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
+    }
+
+    /// Runs the detector on made-up records in a temporary home folder.
+    private static func checkAgentActivity(_ check: (Bool, String, String) -> Void) {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("mbg-selftest-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: home) }
+        let now = Date()
+        let launch = now.addingTimeInterval(-600)
+
+        func write(_ path: String, _ text: String, append: Bool = false, age: TimeInterval = 1) {
+            let url = home.appendingPathComponent(path)
+            try? files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let old = append ? (try? Data(contentsOf: url)) ?? Data() : Data()
+            try? (old + Data(text.utf8)).write(to: url)
+            try? files.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        func sql(_ path: String, _ statement: String) {
+            let url = home.appendingPathComponent(path)
+            try? files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var database: OpaquePointer?
+            sqlite3_open(url.path, &database)
+            sqlite3_exec(database, statement, nil, nil, nil)
+            sqlite3_close(database)
+        }
+        let apps = [
+            RunningProcess(pid: 11, path: "/Applications/ChatGPT.app/Contents/Resources/codex-cli/codex"),
+            RunningProcess(pid: 12, path: "/Applications/Claude.app/Contents/MacOS/Claude"),
+            RunningProcess(pid: 13, path: "/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+            RunningProcess(pid: 14, path: "/Applications/OpenCode.app/Contents/MacOS/OpenCode"),
+            RunningProcess(pid: 15, path: "/Applications/Kiro.app/Contents/MacOS/Kiro")
+        ]
+        let names = AgentAwakeSettings.defaultWatchedProcesses
+        // A new monitor each time, unless a check is about following the same file.
+        func working(_ monitor: AgentActivityMonitor? = nil, running: [RunningProcess]? = nil) -> [String] {
+            (monitor ?? AgentActivityMonitor(home: home, startTime: { _ in launch }))
+                .workingAgents(among: names, processes: running ?? apps, now: now)
+        }
+
+        check(working() == [], "Agents: open apps without a running prompt do not count", "\(working())")
+
+        // Claude Code
+        func claude(_ status: String, pid: Int = 12, startedAt: Date) {
+            write(".claude/sessions/s.json", #"{"pid":\#(pid),"status":"\#(status)","startedAt":\#(Int(startedAt.timeIntervalSince1970 * 1000))}"#)
+        }
+        claude("busy", startedAt: launch)
+        let busy = working()
+        claude("idle", startedAt: launch)
+        let idle = working()
+        claude("busy", pid: 99, startedAt: launch)
+        let ended = working()
+        claude("busy", startedAt: launch.addingTimeInterval(-60))
+        let reused = working()
+        check(
+            busy == ["claude"] && idle.isEmpty && ended.isEmpty && reused.isEmpty,
+            "Agents: Claude Code counts while busy, not when idle, ended or a reused process number",
+            "\(busy) \(idle) \(ended) \(reused)"
+        )
+        try? files.removeItem(at: home)
+
+        // Codex, followed through one growing log
+        let log = ".codex/sessions/2026/01/02/rollout-a.jsonl"
+        func event(_ type: String) -> String { #"{"type":"event_msg","payload":{"type":"\#(type)","turn_id":"x"}}"# + "\n" }
+        let quoted = #"{"payload":{"type":"message","text":"\"payload\":{\"type\":\"task_complete\""}}"# + "\n"
+        let follower = AgentActivityMonitor(home: home, startTime: { _ in launch })
+        write(log, event("task_started") + quoted)
+        var steps = [working(follower)]
+        write(log, String(repeating: #"{"payload":{"type":"token_count"}}"# + "\n", count: 40_000), append: true)
+        steps += [working(follower), working()]
+        write(log, event("task_complete"), append: true)
+        steps += [working(follower), working()]
+        write(log, event("task_started"), append: true)
+        steps += [working(follower)]
+        write(log, event("turn_aborted"), append: true)
+        steps += [working(follower)]
+        check(
+            steps == [["codex"], ["codex"], ["codex"], [], [], ["codex"], []],
+            "Agents: Codex counts from the start to the end of a turn, however long the log is", "\(steps)"
+        )
+        write(log, event("task_started"), age: 700)
+        let crashed = working()
+        let veteran = AgentActivityMonitor(home: home, startTime: { _ in now.addingTimeInterval(-90_000) })
+        let quiet = working(veteran)
+        write(log, "", append: true, age: 3700)
+        let stale = working(veteran)
+        write(log, "", append: true)
+        check(
+            crashed.isEmpty && quiet == ["codex"] && stale.isEmpty && working(running: [apps[1]]).isEmpty,
+            "Agents: a turn left open by a crash, an hour of silence or a closed app does not count",
+            "\(crashed) \(quiet) \(stale)"
+        )
+        try? files.removeItem(at: home)
+
+        // Kiro
+        let messages = ".kiro/sessions/w/sess_1/messages.jsonl"
+        write(messages, #"{"id":"1","payload":{"type":"turn_start"}}"# + "\n")
+        let kiroOpen = working()
+        write(messages, #"{"id":"2","payload":{"type":"turn_end"}}"# + "\n", append: true)
+        let kiroDone = working()
+        write("Library/Application Support/kiro-cli/turn-markers/15.json", #"{"pid":15,"engine":"x"}"#)
+        let kiroMarker = working()
+        check(
+            kiroOpen == ["kiro-cli"] && kiroDone.isEmpty && kiroMarker == ["kiro-cli"],
+            "Agents: Kiro counts while a turn is open, in the app and the CLI", "\(kiroOpen) \(kiroDone) \(kiroMarker)"
+        )
+        try? files.removeItem(at: home)
+
+        // OpenCode
+        let millis = Int(now.timeIntervalSince1970 * 1000)
+        let store = ".local/share/opencode/opencode.db"
+        sql(store, """
+            CREATE TABLE session_v2 (time_busy INTEGER, time_idle INTEGER, time_updated INTEGER);
+            INSERT INTO session_v2 VALUES (\(millis - 9000), \(millis - 5000), \(millis - 5000));
+            """)
+        let openIdle = working()
+        sql(store, "INSERT INTO session_v2 VALUES (\(millis - 2000), \(millis - 5000), \(millis - 2000))")
+        let openBusy = working()
+        check(
+            openIdle.isEmpty && openBusy == ["opencode"],
+            "Agents: OpenCode counts while a session is busier than it is idle", "\(openIdle) \(openBusy)"
+        )
+        try? files.removeItem(at: home)
+
+        // Antigravity
+        let summaries = ".gemini/antigravity/conversation_summaries.db"
+        let stamp = now.addingTimeInterval(-3).ISO8601Format().replacingOccurrences(of: "T", with: " ")
+        sql(summaries, """
+            CREATE TABLE conversation_summaries (status TEXT, not_fully_idle NUMERIC, last_modified_time DATETIME);
+            INSERT INTO conversation_summaries VALUES ('CASCADE_RUN_STATUS_IDLE', 0, '\(stamp)');
+            """)
+        let gravityIdle = working()
+        sql(summaries, "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_RUNNING'")
+        let gravityBusy = working()
+        sql(summaries, "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE'")
+        write(".gemini/antigravity/conversations/a.db", "x", age: 120)
+        let gravityQuiet = working()
+        write(".gemini/antigravity/conversations/a.db", "x", age: 5)
+        let gravityWriting = working()
+        check(
+            gravityIdle.isEmpty && gravityBusy == ["agy"] && gravityQuiet.isEmpty && gravityWriting == ["agy"],
+            "Agents: Antigravity counts while it runs or writes steps",
+            "\(gravityIdle) \(gravityBusy) \(gravityQuiet) \(gravityWriting)"
+        )
     }
 }

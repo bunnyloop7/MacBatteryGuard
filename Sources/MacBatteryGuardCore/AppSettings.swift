@@ -5,30 +5,67 @@ public enum BatteryControlMode: String, Codable, Sendable, CaseIterable {
     case manual
 }
 
+/// Sleep prevention the user switched on by hand.
+public struct AwakeSession: Codable, Sendable, Equatable {
+    /// nil keeps the Mac awake until the user stops it.
+    public var until: Date?
+    public var includesLid: Bool
+
+    public static let hourRange = 1...12
+
+    public init(until: Date? = nil, includesLid: Bool = true) {
+        self.until = until
+        self.includesLid = includesLid
+    }
+
+    public func isExpired(at now: Date) -> Bool {
+        until.map { now >= $0 } ?? false
+    }
+}
+
+/// Why the Mac is allowed to sleep although something asked to keep it awake.
+public enum AwakeBlock: Sendable, Equatable {
+    case overheated
+    case lowBattery(Int)
+    case unplugged
+}
+
 public struct AgentAwakeSettings: Codable, Sendable, Equatable {
     public var enabled: Bool
+    /// Raw `CodingAgent` names.
     public var watchedProcesses: [String]
     public var graceSeconds: Int
-    public var manualKeepAwake: Bool
+    // Optional, so settings files from before these existed still load.
+    public var session: AwakeSession?
+    /// Hours picked for the next timed session.
+    public var sessionHours: Int?
+    /// Whether the next session also covers a closed lid.
+    public var coversLid: Bool?
+    /// Battery level that lets the Mac sleep again. 0 turns it off.
+    public var lowBatteryStop: Int?
+    public var stopsOnBattery: Bool?
 
-    public static let defaultWatchedProcesses = [
-        "codex",
-        "claude",
-        "agy",
-        "opencode",
-        "kiro-cli"
-    ]
+    public static let defaultLowBatteryStop = 20
+    public static let defaultWatchedProcesses = CodingAgent.allCases.map(\.rawValue)
 
     public init(
         enabled: Bool = true,
         watchedProcesses: [String] = defaultWatchedProcesses,
-        graceSeconds: Int = 10,
-        manualKeepAwake: Bool = false
+        graceSeconds: Int = 10
     ) {
         self.enabled = enabled
         self.watchedProcesses = watchedProcesses
         self.graceSeconds = graceSeconds
-        self.manualKeepAwake = manualKeepAwake
+    }
+
+    /// Checked before anything keeps the Mac awake, most of all in a closed bag.
+    public func block(percentage: Int, onBattery: Bool, overheated: Bool) -> AwakeBlock? {
+        if overheated { return .overheated }
+        guard onBattery else { return nil }
+        let limit = lowBatteryStop ?? Self.defaultLowBatteryStop
+        // 0% means the battery could not be read.
+        if percentage > 0, percentage <= limit { return .lowBattery(limit) }
+        return stopsOnBattery == true ? .unplugged : nil
     }
 }
 

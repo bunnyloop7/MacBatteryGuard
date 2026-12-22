@@ -3,6 +3,13 @@ import MacBatteryGuardCore
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        LidSleepHold.runHolderIfRequested()
+        MacBatteryGuardApp.main()
+    }
+}
+
 struct MacBatteryGuardApp: App {
     @StateObject private var vm = AppViewModel()
 
@@ -41,6 +48,7 @@ private struct PopoverContentView: View {
                     }
                 }
                 agentAwakeSection
+                awakeSessionSection
                 footerSection
             }
             .padding(14)
@@ -452,19 +460,22 @@ private struct PopoverContentView: View {
                 }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("CLI 실행 중 자동 절전 방지")
+                    Text("프롬프트 실행 중 자동 절전 방지")
                         .font(.caption)
-                    Text("화면은 까맣게 꺼지고 CPU·네트워크만 유지 (GUI 유휴 무시)")
+                    Text("앱과 터미널 모두 감지합니다. 켜 두기만 한 상태는 제외하고, 화면은 평소처럼 꺼집니다.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
             HStack(spacing: 5) {
-                ForEach(vm.settings.agentAwake.watchedProcesses, id: \.self) { name in
-                    let isActive = vm.awakeStatus.activeProcesses.contains(name.lowercased())
-                    Text(name)
-                        .font(.caption2.monospaced())
+                ForEach(CodingAgent.allCases, id: \.self) { agent in
+                    let isActive = vm.awakeStatus.workingAgents.contains(agent.rawValue)
+                    Text(agent.displayName)
+                        .font(.caption2)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
@@ -475,18 +486,122 @@ private struct PopoverContentView: View {
                 }
             }
 
-            Toggle(isOn: Binding(
-                get: { vm.settings.agentAwake.manualKeepAwake },
-                set: {
-                    vm.settings.agentAwake.manualKeepAwake = $0
-                    vm.persistAndSyncSettings()
-                }
-            )) {
-                Text("수동 절전 방지 (GUI 프롬프트 작업용)")
-                    .font(.caption)
+            if let notice = vm.awakeNotice {
+                Label(notice, systemImage: "moon.zzz")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Manual Awake Session
+
+    private var awakeSessionSection: some View {
+        let awake = vm.settings.agentAwake
+        let hours = awake.sessionHours ?? 1
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("직접 절전 방지", systemImage: "cup.and.saucer.fill")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if let session = awake.session {
+                    Text(session.until.map { "\($0.formatted(date: .omitted, time: .shortened))까지" } ?? "계속 켜짐")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { awake.coversLid ?? true },
+                set: { vm.setCoversLid($0) }
+            )) {
+                Text("덮개를 닫아도 잠들지 않기")
+                    .font(.caption)
+            }
+
+            if awake.session != nil {
+                Button {
+                    vm.stopAwakeSession()
+                } label: {
+                    Label("절전 방지 끄기", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .controlSize(.small)
+            } else {
+                HStack(spacing: 8) {
+                    Slider(
+                        value: Binding(
+                            get: { Double(hours) },
+                            set: {
+                                vm.settings.agentAwake.sessionHours = Int($0)
+                                vm.persistAndSyncSettings()
+                            }
+                        ),
+                        in: Double(AwakeSession.hourRange.lowerBound)...Double(AwakeSession.hourRange.upperBound),
+                        step: 1
+                    )
+                    Text("\(hours)시간")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .frame(width: 44, alignment: .trailing)
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        vm.startAwakeSession(hours: hours)
+                    } label: {
+                        Label("\(hours)시간 절전 방지", systemImage: "timer")
+                            .frame(maxWidth: .infinity)
+                    }
+                    Button {
+                        vm.startAwakeSession(hours: nil)
+                    } label: {
+                        Label("계속 절전 방지", systemImage: "infinity")
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 8) {
+                Picker("배터리가 낮으면 끄기", selection: Binding(
+                    get: { awake.lowBatteryStop ?? AgentAwakeSettings.defaultLowBatteryStop },
+                    set: {
+                        vm.settings.agentAwake.lowBatteryStop = $0
+                        vm.persistAndSyncSettings()
+                    }
+                )) {
+                    ForEach([10, 20, 30, 50], id: \.self) { Text("\($0)% 이하").tag($0) }
+                    Text("안 끔").tag(0)
+                }
+                .controlSize(.small)
+                .fixedSize()
+                Spacer()
+                Toggle("충전기 빠지면 끄기", isOn: Binding(
+                    get: { awake.stopsOnBattery ?? false },
+                    set: {
+                        vm.settings.agentAwake.stopsOnBattery = $0
+                        vm.persistAndSyncSettings()
+                    }
+                ))
+            }
+            .font(.caption2)
+
+            Text("자동 절전 방지에도 같은 기준을 씁니다. 덮개를 닫고 가방에 넣으면 뜨거워질 수 있어, 맥이 과열되면 바로 끕니다.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
