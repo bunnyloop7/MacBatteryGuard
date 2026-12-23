@@ -71,7 +71,22 @@ Targets the three main causes of Li-ion wear (**high voltage, high-temperature c
   - `macbatteryguard://lowpower/on|off` · `highpower/on|off` · `powermode/auto|low|high` · `sailing/on|off`
   - `macbatteryguard://awake/3` · `awake` · `awake/off`
 
-### Build & Install
+### Download & Install
+
+#### Option A: Download Installer (`.dmg`, Recommended)
+
+Download the latest Apple Silicon `.dmg` from [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest):
+
+1. Open `MacBatteryGuard-*-arm64.dmg` and drag `MacBatteryGuard.app` into **Applications**.
+2. Because releases are currently ad-hoc signed (not notarized with a paid Apple Developer ID), if macOS Gatekeeper blocks first launch, clear the download quarantine flag once in Terminal:
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+3. Open `/Applications/MacBatteryGuard.app`. For optional `<80%` limits, Sailing, Heat Guard, discharge, calibration, and Power Modes, click **Install Now** in **Settings** (or the top banner) to install the Root Helper with Touch ID / admin password.
+
+#### Option B: Build from Source
 
 Requires only **macOS Command Line Tools (Swift 6+)** — no full Xcode needed.
 
@@ -80,7 +95,7 @@ Requires only **macOS Command Line Tools (Swift 6+)** — no full Xcode needed.
 swift run macbatteryguardd probe
 swift run macbatteryguardd selftest
 
-# 2. Build app bundle & install to /Applications
+# 2. Build app bundle & install to /Applications (or run bash scripts/package-release.sh for a .dmg)
 bash scripts/build-app.sh
 cp -R dist/MacBatteryGuard.app /Applications/
 ```
@@ -107,6 +122,7 @@ Sources/
 └── MacBatteryGuardApp/     # Native SwiftUI MenuBarExtra GUI (unprivileged, 4-language L10n)
 scripts/
 ├── build-app.sh            # Release build & dist/MacBatteryGuard.app bundler
+├── package-release.sh      # Drag-and-drop .dmg installer + SHA256 packager
 ├── install-helper.sh       # LaunchDaemon installer (/Library/PrivilegedHelperTools)
 └── uninstall-helper.sh     # Clean LaunchDaemon remover
 ```
@@ -187,7 +203,22 @@ macOS 27 이상 참고 사항:
 - **전원 모드:** 저전력·고성능(지원 MacBook Pro) 수동 전환 및 자동 규칙.
 - **단축어 URL:** `macbatteryguard://limit/85`, `auto`, `topup`, `normal`, `pause`, `discharge/60`, `calibrate`, `lowpower/on|off`, `highpower/on|off`, `powermode/auto|low|high`, `sailing/on|off`, `awake/3`, `awake`, `awake/off`.
 
-### 빌드 및 설치
+### 다운로드 및 설치
+
+#### 방법 A: 설치 파일 다운로드 (`.dmg`, 권장)
+
+[**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest)에서 최신 Apple Silicon용 `.dmg` 설치 파일을 내려받습니다.
+
+1. `MacBatteryGuard-*-arm64.dmg`를 열고 `MacBatteryGuard.app`을 **응용 프로그램(Applications)** 폴더로 끌어다 놓습니다.
+2. 현재 배포본은 유료 Apple Developer ID 공증 대신 ad-hoc 서명 빌드입니다. 최초 실행 시 macOS Gatekeeper 경고가 뜨면 터미널에서 아래 명령을 한 번 실행해 다운로드 격리 속성을 해제합니다.
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+3. `/Applications/MacBatteryGuard.app`을 실행합니다. 80% 미만 제한·Sailing·발열 보호·방전·보정·전원 모드를 쓰려면 **설정** 탭(또는 상단 배너)에서 **바로 설치**를 눌러 Touch ID·관리자 암호로 Helper를 설치합니다.
+
+#### 방법 B: 소스에서 직접 빌드
 
 Xcode 전체 없이 **macOS Command Line Tools (Swift 6+)** 만으로 빌드됩니다.
 
@@ -269,7 +300,22 @@ macOS 26 以下で Helper 未導入の場合は、バッテリー監視とスリ
 #### 6. 自動化（スケジュール・電源モード・ショートカット）
 - 曜日・時刻指定スケジュール（テンプレート・編集・次回表示・復帰30分猶予）、低電力・高出力モード自動切替、Apple ショートカット URL スキーム（`macbatteryguard://limit/85`, `auto`, `topup`, `normal`, `pause`, `discharge/60`, `calibrate`, `lowpower/on|off`, `highpower/on|off`, `powermode/auto|low|high`, `sailing/on|off`, `awake/3`, `awake`, `awake/off`）。
 
-### ビルドとインストール
+### ダウンロードとインストール
+
+#### 方法 A: インストーラーをダウンロード（`.dmg`、推奨）
+
+[**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest) から最新の Apple Silicon 用 `.dmg` をダウンロードします。
+
+1. `MacBatteryGuard-*-arm64.dmg` を開き、`MacBatteryGuard.app` を **アプリケーション (Applications)** へドラッグします。
+2. 現在は有料 Apple Developer ID による公証なしの ad-hoc 署名ビルドです。初回起動時に macOS Gatekeeper でブロックされた場合は、ターミナルで一度だけ次を実行してください。
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+3. `/Applications/MacBatteryGuard.app` を起動します。80% 未満の上限・Sailing・発熱保護・放電・キャリブ・電源モードを使う場合は、**設定**タブ（または上部バナー）の**すぐインストール**から Touch ID・管理者パスワードで Helper を導入できます。
+
+#### 方法 B: ソースからビルド
 
 フル Xcode 不要、**macOS Command Line Tools（Swift 6+）** のみでビルドできます。
 
@@ -352,7 +398,22 @@ sudo bash scripts/uninstall-helper.sh
 - **电源模式：** 低电量与高功率模式（支持的 MacBook Pro）手动切换及自动规则。
 - **Apple 快捷指令 URL：** `macbatteryguard://limit/85`、`auto`、`topup`、`normal`、`pause`、`discharge/60`、`calibrate`、`lowpower/on|off`、`highpower/on|off`、`powermode/auto|low|high`、`sailing/on|off`、`awake/3`、`awake`、`awake/off`。
 
-### 编译与安装
+### 下载与安装
+
+#### 方式 A：下载安装包（`.dmg`，推荐）
+
+前往 [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest) 下载最新的 Apple Silicon `.dmg` 安装包：
+
+1. 打开 `MacBatteryGuard-*-arm64.dmg`，将 `MacBatteryGuard.app` 拖入 **应用程序 (Applications)** 文件夹。
+2. 当前发布包为 ad-hoc 签名（未使用付费 Apple Developer ID 公证）。若首次打开被 macOS Gatekeeper 拦截，在终端执行一次以下命令清除下载隔离属性即可：
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+3. 打开 `/Applications/MacBatteryGuard.app`。如需低于 80% 上限、Sailing、过热保护、放电、校准与电源模式，在**设置**页（或顶部横幅）点击**立即安装**，通过触控 ID 或管理员密码安装 Helper 即可。
+
+#### 方式 B：从源码编译
 
 仅需 **macOS Command Line Tools（Swift 6+）**，无需完整 Xcode。
 
