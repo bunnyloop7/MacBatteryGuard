@@ -71,28 +71,10 @@ private enum PopoverTab: CaseIterable {
     }
 }
 
-private struct HeaderHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct ContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-private struct FooterHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 private struct PopoverContentView: View {
     @ObservedObject var vm: AppViewModel
     private let tab = State(initialValue: PopoverTab.battery)
     private let screenHeightState = State(initialValue: PopoverContentView.activeScreenVisibleHeight())
-    private let headerHeightState = State(initialValue: CGFloat(190))
-    private let contentHeightState = State(initialValue: CGFloat(540))
-    private let footerHeightState = State(initialValue: CGFloat(42))
 
     private static func activeScreenVisibleHeight() -> CGFloat {
         let mouse = NSEvent.mouseLocation
@@ -100,14 +82,8 @@ private struct PopoverContentView: View {
         return screen?.visibleFrame.height ?? 900
     }
 
-    private var popoverMaxHeight: CGFloat {
-        min(840, max(640, (screenHeightState.wrappedValue - 64).rounded(.down)))
-    }
-
-    private var scrollHeight: CGFloat {
-        let chrome = headerHeightState.wrappedValue + footerHeightState.wrappedValue + 2
-        let available = max(240, popoverMaxHeight - chrome)
-        return min(max(120, contentHeightState.wrappedValue), available)
+    private var popoverHeight: CGFloat {
+        min(820, max(640, (screenHeightState.wrappedValue - 80).rounded(.down)))
     }
 
     var body: some View {
@@ -125,7 +101,7 @@ private struct PopoverContentView: View {
             .padding(.horizontal, 14)
             .padding(.top, 14)
             .padding(.bottom, 10)
-            .background(measureHeight(HeaderHeightKey.self))
+            .fixedSize(horizontal: false, vertical: true)
 
             Divider()
 
@@ -140,45 +116,27 @@ private struct PopoverContentView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
-                .background(measureHeight(ContentHeightKey.self))
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .id(tab.wrappedValue)
-            .frame(height: scrollHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
 
             footer(l)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(measureHeight(FooterHeightKey.self))
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .onPreferenceChange(HeaderHeightKey.self) { height in
-            if height > 0, abs(headerHeightState.wrappedValue - height) > 0.5 {
-                headerHeightState.wrappedValue = height
-            }
-        }
-        .onPreferenceChange(ContentHeightKey.self) { height in
-            if height > 0, abs(contentHeightState.wrappedValue - height) > 0.5 {
-                contentHeightState.wrappedValue = height
-            }
-        }
-        .onPreferenceChange(FooterHeightKey.self) { height in
-            if height > 0, abs(footerHeightState.wrappedValue - height) > 0.5 {
-                footerHeightState.wrappedValue = height
-            }
-        }
+        // Keep one constant window height across all tabs so macOS never shifts the MenuBarExtra top edge.
+        .frame(height: popoverHeight)
         .environment(\.locale, vm.settings.extra.language.locale)
-        // Gives the MenuBarExtra window an exact height matching sticky chrome + active scroll viewport.
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
-            screenHeightState.wrappedValue = Self.activeScreenVisibleHeight()
+            let latest = Self.activeScreenVisibleHeight()
+            if abs(latest - screenHeightState.wrappedValue) > 10 {
+                screenHeightState.wrappedValue = latest
+            }
             vm.refresh()
-        }
-    }
-
-    private func measureHeight<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
-        GeometryReader { proxy in
-            Color.clear.preference(key: key, value: proxy.size.height)
         }
     }
 
