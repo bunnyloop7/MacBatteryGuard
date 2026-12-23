@@ -225,6 +225,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     ]
 
     /// Applies a one-click longevity preset tuned for desk/plugged-in (60%) or daily/portable (80%) usage.
+    /// Automatic calibration is the user's own choice next to a preset, so it stays as it is.
     /// - Parameter hardwareHoldsLimitAsleep: True when macOS 27 native limit or firmware hysteresis enforces
     ///   the 80% cap during sleep without daemon polling. Desk 60% always pauses charging while asleep so
     ///   neither <80% macOS limits nor legacy SMC backends can overshoot overnight.
@@ -234,7 +235,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
         now: Date = Date()
     ) {
         resetManualToOptimal()
-        manualAutoCalibrationEnabled = false
         if lastCalibrationDate == nil { lastCalibrationDate = now }
         agentAwake.safetyAutoStop = true
         agentAwake.lowBatteryStop = AgentAwakeSettings.defaultLowBatteryStop
@@ -289,7 +289,6 @@ public struct AppSettings: Codable, Sendable, Equatable {
         }
         let expectedPauseAsleep = (preset == .desk60) || !hardwareHoldsLimitAsleep
         let sharedHelper = common
-            && !manualAutoCalibrationEnabled
             && ex.drainsToLimit != false
             && ex.pausesChargingAsleep == expectedPauseAsleep
             && ex.afterMacOSCalibration == .dischargeToLimit

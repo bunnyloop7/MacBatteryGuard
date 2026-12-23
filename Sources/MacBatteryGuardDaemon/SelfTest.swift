@@ -898,6 +898,16 @@ enum SelfTestRunner {
             && presetSettings.manualCalibrationIntervalDays == 60
             && presetSettings.extra.pausesChargingAsleep == true
             && presetSettings.preferredLimit == 80
+        // Automatic calibration runs next to a preset: neither one switches the other off
+        var deskAutoCal = presetSettings
+        deskAutoCal.manualAutoCalibrationEnabled = true
+        let autoCalKeepsPreset = deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        deskAutoCal.applyLongevityPreset(.portable80, now: now)
+        let presetKeepsAutoCal = deskAutoCal.manualAutoCalibrationEnabled && !presetSettings.manualAutoCalibrationEnabled
+            && deskAutoCal.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        deskAutoCal.applyLongevityPreset(.desk60, now: now)
+        deskAutoCal.manualUpperLimit = 65
+        let otherLimitEndsPreset = !deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
         // Applying desk60 while Top Up or hold is active cancels override via resumeNormalCharging()
         var overrideEngine = BatteryPolicyEngine()
         overrideEngine.startTopUp()
@@ -930,6 +940,7 @@ enum SelfTestRunner {
             forcedAwake.block(percentage: 5, onBattery: true, overheated: true) == nil
                 && forcedUnplug.block(percentage: 5, onBattery: true, overheated: true) == .unplugged
                 && !beforeDesk && deskActive && deskNotPortable && deskBlockedNative && deskValues
+                && autoCalKeepsPreset && presetKeepsAutoCal && otherLimitEndsPreset
                 && presetClearsTopUp && undoRestores
                 && portableActive && portableNative80 && portableNative90 && legacySMCSafeAsleep
                 && presetSettings.extra.topUpAutoCancelHours == 4
@@ -941,7 +952,7 @@ enum SelfTestRunner {
                 && defaultLang && decodedLang == .japanese && fallbackLang == .english
                 && AppLanguage.chinese.nativeName == "简体中文",
             "safetyAutoStop=false, desk60/portable80 presets (sleep-safe, Top Up cancel, native checks), and AppLanguage decoding work",
-            "\(deskActive) \(deskValues) \(presetClearsTopUp) \(portableActive) \(legacySMCSafeAsleep) \(String(describing: decodedLang))"
+            "\(deskActive) \(deskValues) \(autoCalKeepsPreset) \(presetKeepsAutoCal) \(otherLimitEndsPreset) \(presetClearsTopUp) \(portableActive) \(legacySMCSafeAsleep) \(String(describing: decodedLang))"
         )
 
         // 10. LidDisplayState condition-based display sleep with 30s cooldown, retry cap, accidental-wake recovery, and external-display guard
