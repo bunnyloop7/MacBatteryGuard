@@ -328,7 +328,8 @@ final class AppViewModel: ObservableObject {
         return decision?.topUpActive == true ? 100 : settings.effectivePolicy.upperLimit
     }
 
-    func persistAndSyncSettings() {
+    func persistAndSyncSettings(clearsUndo: Bool = true) {
+        if clearsUndo { clearPresetUndo() }
         if supportsNativeLimit, helperConnected {
             // What the app goes back to when the helper is removed.
             settings.preferredLimit = max(80, settings.effectivePolicy.upperLimit)
@@ -337,6 +338,18 @@ final class AppViewModel: ObservableObject {
         syncHotkeys()
         updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
         sendHelperCommand(.applySettings(settings))
+    }
+
+    private func clearPresetUndo() {
+        settingsBeforePreset = nil
+        nativeLimitBeforePreset = nil
+        if statusBanner?.action == .undoPreset { statusBanner = nil }
+    }
+
+    private var hardwareHoldsLimitAsleep: Bool {
+        usesNativeLimit
+            || capabilities?.chargeBackend == .macOSLimit
+            || capabilities?.chargeBackend == .firmwareHysteresis
     }
 
     // MARK: - Sleep Prevention
@@ -362,18 +375,29 @@ final class AppViewModel: ObservableObject {
         persistAndSyncSettings()
     }
 
-    var isMaxLongevityPresetActive: Bool {
-        settings.isMaxLongevityPresetActive(
+    func isLongevityPresetActive(_ preset: LongevityPreset) -> Bool {
+        if isTopUpActive { return false }
+        if let phase = decision?.phase, phase == .paused || phase == .discharging || phase == .calibrating {
+            return false
+        }
+        return settings.isLongevityPresetActive(
+            preset,
             usesNativeLimit: usesNativeLimit,
-            nativeEffectiveLimit: nativeLimit?.effectiveLimit
+            nativeEffectiveLimit: nativeLimit?.effectiveLimit,
+            hardwareHoldsLimitAsleep: hardwareHoldsLimitAsleep
         )
     }
 
-    func applyMaxLongevityPreset() {
+    func applyLongevityPreset(_ preset: LongevityPreset) {
+        if preset == .desk60 && usesNativeLimit {
+            askForHelper()
+            return
+        }
+        guard decision?.calibrationStage ?? .idle == .idle else { return }
         lastError = nil
         settingsBeforePreset = settings
         nativeLimitBeforePreset = nativeLimit?.effectiveLimit
-        settings.applyMaxLongevityPreset()
+        settings.applyLongevityPreset(preset, hardwareHoldsLimitAsleep: hardwareHoldsLimitAsleep)
         notifier.requestPermission { [weak self] allowed in
             self?.needsNotificationSettings = !allowed
         }
@@ -381,41 +405,40 @@ final class AppViewModel: ObservableObject {
             try? settingsStore.save(settings)
             syncHotkeys()
             updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
-            if nativeLimit?.effectiveLimit != 80 {
-                setNativeLimit(80)
+            if settings.topUp != nil || nativeLimit?.effectiveLimit != 80 {
+                writeNativeLimit(80, topUp: nil)
             }
-            showStatusBanner(
-                "수명 극대화 세팅 적용 완료 (80% 제한 · Top Up 자동복귀 · 보호 알림)",
-                action: .undoPreset,
-                duration: 8.0
-            )
         } else {
-            persistAndSyncSettings()
-            showStatusBanner(
-                "수명 극대화 세팅 적용 완료 (70–80% Sailing · 36°C 발열보호 · 수면차단 · 20% 저전력)",
-                action: .undoPreset,
-                duration: 8.0
-            )
+            let hadOverride = isTopUpActive || decision?.phase == .paused || decision?.phase == .discharging
+            persistAndSyncSettings(clearsUndo: false)
+            if hadOverride {
+                previewEngine.resumeNormalCharging()
+                sendHelperCommand(.resumeCharging)
+            }
         }
+        showStatusBanner(
+            l.presetAppliedBanner(preset, usesNative: usesNativeLimit),
+            action: .undoPreset,
+            duration: 8.0
+        )
     }
 
-    func undoMaxLongevityPreset() {
+    func undoLongevityPreset() {
         guard let previous = settingsBeforePreset else { return }
         let prevLimit = nativeLimitBeforePreset
-        settingsBeforePreset = nil
-        nativeLimitBeforePreset = nil
+        clearPresetUndo()
         settings = previous
         if usesNativeLimit {
             try? settingsStore.save(settings)
             syncHotkeys()
             updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
-            if let prevLimit, prevLimit != nativeLimit?.effectiveLimit {
-                setNativeLimit(prevLimit)
+            if let prevLimit, prevLimit != nativeLimit?.effectiveLimit || settings.topUp != nil {
+                writeNativeLimit(prevLimit, topUp: settings.topUp)
             }
         } else {
-            persistAndSyncSettings()
+            persistAndSyncSettings(clearsUndo: false)
         }
-        showStatusBanner("이전 설정으로 되돌렸습니다.")
+        showStatusBanner(l.presetUndone)
     }
 
     private static let knownConflictBundlePrefixes = [
@@ -442,10 +465,10 @@ final class AppViewModel: ObservableObject {
             }
         }
         guard !requested.isEmpty else {
-            lastError = "백그라운드 Helper만 실행 중입니다. 해당 앱에서 Helper를 제거해 주세요."
+            lastError = l.conflictOnlyHelper
             return
         }
-        showStatusBanner("충돌 앱 \(requested.count)개에 종료 요청을 보냈습니다.")
+        showStatusBanner(l.conflictQuitSent(requested.count))
         Task {
             for _ in 0..<10 {
                 if requested.allSatisfy(\.isTerminated) { break }
@@ -463,12 +486,12 @@ final class AppViewModel: ObservableObject {
         )
         if let session = settings.agentAwake.session, block != nil || session.isExpired(at: Date()) {
             saveSettings { $0.agentAwake.session = nil }
-            let time = Date().formatted(date: .omitted, time: .shortened)
-            let reason = "\(block.map(Self.reason) ?? "정한 시간이 지나") 절전 방지를 껐습니다."
+            let time = l.formatTime(Date())
+            let reason = l.awakeEndedReason(block)
             sessionNotice = "\(time) \(reason)"
             notify(.awakeEnded, detail: reason)
         }
-        let paused = workingAgents.isEmpty ? nil : block.map { "\(Self.reason($0)) 작업 중에도 절전을 막지 않습니다." }
+        let paused = workingAgents.isEmpty ? nil : block.map { l.agentPausedReason($0) }
         let notice = paused ?? sessionNotice
         if awakeNotice != notice { awakeNotice = notice }
         let isCalibrating = decision?.phase == .calibrating
@@ -485,14 +508,6 @@ final class AppViewModel: ObservableObject {
             holdLid: holdLidForDischarge || holdLidForAgents
         )
         if awakeStatus != status { awakeStatus = status }
-    }
-
-    private static func reason(_ block: AwakeBlock) -> String {
-        switch block {
-        case .overheated: return "맥이 너무 뜨거워"
-        case .lowBattery(let limit): return "배터리가 \(limit)% 이하라"
-        case .unplugged: return "충전기가 빠져"
-        }
     }
 
     func setMode(_ mode: BatteryControlMode) {
@@ -531,6 +546,7 @@ final class AppViewModel: ObservableObject {
 
     private func hold(at percent: Int) {
         guard helperConnected else { return askForHelper() }
+        clearPresetUndo()
         sendHelperCommand(.hold(percent))
     }
 
@@ -544,10 +560,11 @@ final class AppViewModel: ObservableObject {
     }
 
     private func askForHelper() {
-        lastError = "이 기능은 확장 제어(Helper)가 필요합니다. 설정 탭에서 설치 명령을 복사해 주세요."
+        lastError = l.errNeedsHelper
     }
 
     func toggleTopUp() {
+        clearPresetUndo()
         if usesNativeLimit {
             if let session = settings.topUp {
                 writeNativeLimit(session.restoreLimit, topUp: nil)
@@ -567,6 +584,7 @@ final class AppViewModel: ObservableObject {
 
     func toggleCalibration() {
         guard !usesNativeLimit else { return askForHelper() }
+        clearPresetUndo()
         if decision?.calibrationStage != .idle && decision != nil {
             previewEngine.cancelCalibration()
             sendHelperCommand(.cancelCalibration)
@@ -587,7 +605,7 @@ final class AppViewModel: ObservableObject {
 
     func open(_ url: URL) {
         guard let action = AutomationAction(url: url) else {
-            lastError = "알 수 없는 주소라 실행하지 않았습니다: \(url.absoluteString.prefix(80))"
+            lastError = l.errUnknownURL(String(url.absoluteString.prefix(80)))
             return
         }
         perform(action)
@@ -626,7 +644,7 @@ final class AppViewModel: ObservableObject {
     func setPowerMode(_ level: PowerModeLevel) {
         guard helperConnected else { return askForHelper() }
         if level == .highPower && !powerCapabilities.supportsHighPower {
-            lastError = "이 Mac은 고성능 모드를 지원하지 않습니다."
+            lastError = l.errNoHighPower
             return
         }
         settings.extra.lowPower = .unmanaged
@@ -669,7 +687,7 @@ final class AppViewModel: ObservableObject {
         }
         hotkeyWarning = failed.isEmpty
             ? nil
-            : "일부 단축키가 다른 앱과 충돌해 등록되지 않았습니다: \(failed.map(\.label).joined(separator: ", "))"
+            : l.errHotkeyConflict(failed.map { l.hotkeyLabel($0) }.joined(separator: ", "))
     }
 
     // MARK: - Export / Import
@@ -681,9 +699,9 @@ final class AppViewModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try history.exportCSV().write(to: url, atomically: true, encoding: .utf8)
-            showStatusBanner("배터리 기록을 CSV로 저장했습니다.", action: .revealFile(url), duration: 6.0)
+            showStatusBanner(l.savedCSVBanner, action: .revealFile(url), duration: 6.0)
         } catch {
-            lastError = "기록 내보내기 실패: \(error.localizedDescription)"
+            lastError = l.errExportCSV(error.localizedDescription)
         }
     }
 
@@ -698,9 +716,9 @@ final class AppViewModel: ObservableObject {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(settings)
             try data.write(to: url, options: .atomic)
-            showStatusBanner("설정을 파일로 내보냈습니다.", action: .revealFile(url), duration: 6.0)
+            showStatusBanner(l.savedJSONBanner, action: .revealFile(url), duration: 6.0)
         } catch {
-            lastError = "설정 내보내기 실패: \(error.localizedDescription)"
+            lastError = l.errExportJSON(error.localizedDescription)
         }
     }
 
@@ -723,9 +741,9 @@ final class AppViewModel: ObservableObject {
             settings = loaded
             limitCheckPending = true
             persistAndSyncSettings()
-            showStatusBanner("설정을 복원했습니다.")
+            showStatusBanner(l.importedJSONBanner)
         } catch {
-            lastError = "설정 파일 형식이 올바르지 않습니다: \(error.localizedDescription)"
+            lastError = l.errImportJSON(error.localizedDescription)
         }
     }
 
@@ -751,7 +769,7 @@ final class AppViewModel: ObservableObject {
         }
         for rule in due {
             perform(rule.action)
-            notify(.schedule, detail: rule.action.title)
+            notify(.schedule, detail: l.actionTitle(rule.action))
         }
     }
 
@@ -761,9 +779,10 @@ final class AppViewModel: ObservableObject {
         if on {
             settings.extra.alerts.insert(kind)
             notifier.requestPermission { [weak self] allowed in
-                self?.needsNotificationSettings = !allowed
+                guard let self else { return }
+                self.needsNotificationSettings = !allowed
                 if !allowed {
-                    self?.lastError = "알림이 꺼져 있습니다. 시스템 설정에서 MacBatteryGuard 알림을 허용해 주세요."
+                    self.lastError = self.l.errNotifDenied
                 }
             }
         } else {
@@ -774,19 +793,16 @@ final class AppViewModel: ObservableObject {
 
     private func notify(_ kind: AlertKind, detail: String? = nil) {
         guard settings.extra.alerts.contains(kind) else { return }
-        let text: String
-        switch kind {
-        case .limitReached: text = "배터리가 \(snapshot.percentage)%입니다. 충전 제한에 도달했습니다."
-        case .topUpComplete: text = "배터리가 100%까지 충전되었습니다. 외출 시 충전기를 분리하면 원래 제한으로 돌아갑니다."
-        case .lowBattery: text = "배터리가 \(snapshot.percentage)% 남았습니다."
-        case .hot: text = "배터리 온도가 \(formatTemperature(snapshot.temperatureC, decimals: 0))입니다."
-        case .thermalPaused: text = "배터리 온도가 \(formatTemperature(snapshot.temperatureC))에 도달해 충전을 일시 정지했습니다."
-        case .calibrationDue: text = "마지막 보정 이후 \(settings.effectivePolicy.calibrationIntervalDays)일이 지났습니다. 배터리 보정을 권장합니다."
-        case .calibrationComplete: text = "배터리 보정이 완료되어 \(settings.effectivePolicy.upperLimit)% 제한으로 돌아왔습니다."
-        case .slowCharger: text = "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 소모되고 있습니다."
-        case .awakeEnded, .schedule: text = detail ?? ""
-        }
-        notifier.send(title: kind.title, body: text)
+        let tempStr = formatTemperature(snapshot.temperatureC, decimals: kind == .hot ? 0 : 1)
+        let text = l.notificationBody(
+            kind,
+            percentage: snapshot.percentage,
+            tempStr: tempStr,
+            calDays: settings.effectivePolicy.calibrationIntervalDays,
+            upperLimit: settings.effectivePolicy.upperLimit,
+            detail: detail
+        )
+        notifier.send(title: l.alertTitle(kind), body: text)
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -798,7 +814,7 @@ final class AppViewModel: ObservableObject {
             }
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         } catch {
-            lastError = "로그인 시 자동 실행 설정은 /Applications에 앱 설치 후 동작합니다."
+            lastError = l.errLaunchAtLogin
             launchAtLogin = false
         }
     }
@@ -813,13 +829,14 @@ final class AppViewModel: ObservableObject {
     func runHelperScript(_ script: HelperScript) {
         guard helperActionInProgress == nil else { return }
         guard let url = HelperScriptRunner.bundledScriptURL(named: script.rawValue) else {
-            lastError = "앱 번들(/Applications/MacBatteryGuard.app)에서 실행할 때만 바로 설치할 수 있습니다. 터미널 명령 복사를 이용해 주세요."
+            lastError = l.errHelperBundleOnly
             return
         }
         helperActionInProgress = script
         lastError = nil
+        let loc = l
         Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = HelperScriptRunner.runElevated(scriptURL: url)
+            let outcome = HelperScriptRunner.runElevated(scriptURL: url, l: loc)
             await self?.finishHelperScript(script, outcome: outcome)
         }
     }
@@ -828,12 +845,12 @@ final class AppViewModel: ObservableObject {
         helperActionInProgress = nil
         switch outcome {
         case .succeeded:
-            showStatusBanner(script == .install ? "확장 제어(Helper)를 설치했습니다." : "확장 제어(Helper)를 제거했습니다.")
+            showStatusBanner(script == .install ? l.helperInstalledBanner : l.helperRemovedBanner)
             refresh()
         case .cancelled:
             break
         case .failed(let detail):
-            lastError = "Helper \(script == .install ? "설치" : "제거") 실패: \(detail)"
+            lastError = l.errHelperScript(isInstall: script == .install, detail: detail)
         }
     }
 
@@ -877,6 +894,7 @@ final class AppViewModel: ObservableObject {
     // MARK: - macOS Charge Limit
 
     func setNativeLimit(_ percent: Int) {
+        clearPresetUndo()
         writeNativeLimit(percent, topUp: nil)
     }
 
@@ -891,14 +909,14 @@ final class AppViewModel: ObservableObject {
         let wasReadable = nativeLimit != nil
         if nativeLimit != limit { nativeLimit = limit }
         guard let limit else {
-            lastError = "macOS 충전 제한을 읽지 못했습니다."
+            lastError = l.errReadNativeLimit
             return
         }
         if !wasReadable { lastError = nil }
 
         if let write = lastNativeWrite {
             if limit.effectiveLimit != write.limit {
-                lastError = "\(write.limit)%로 설정했지만 다른 앱이나 시스템 설정이 \(limit.effectiveLimit)%로 바꿨습니다."
+                lastError = l.errNativeOverwritten(write.limit, limit.effectiveLimit)
                 lastNativeWrite = nil
             } else if Date().timeIntervalSince(write.date) > 10 {
                 lastNativeWrite = nil
@@ -937,7 +955,7 @@ final class AppViewModel: ObservableObject {
     private func writeNativeLimit(_ percent: Int, topUp: TopUpSession?, replacing changed: Int? = nil) {
         guard !isApplyingLimit else { return }
         guard conflicts.isEmpty else {
-            lastError = "\(conflicts.joined(separator: ", "))이(가) 실행 중이라 충전 제한을 바꾸지 않았습니다."
+            lastError = l.errConflictBlocked(conflicts.joined(separator: ", "))
             return
         }
         isApplyingLimit = true
@@ -976,11 +994,11 @@ final class AppViewModel: ObservableObject {
                 if topUp == nil { $0.preferredLimit = percent }
             }
             if let changed {
-                let time = Date().formatted(date: .omitted, time: .shortened)
-                limitNotice = "\(time) 제한이 \(changed)%로 바뀌어 있어 고른 \(percent)%로 되돌렸습니다."
+                let time = l.formatTime(Date())
+                limitNotice = l.limitRestoredNotice(time, changed, percent)
             }
         case .failure(let error):
-            lastError = "충전 제한을 바꾸지 못했습니다: \(error.localizedDescription)"
+            lastError = l.errWriteNativeLimit(error.localizedDescription)
             saveTopUp(previousTopUp)
         }
     }
@@ -1016,7 +1034,7 @@ final class AppViewModel: ObservableObject {
 
     private func finishHelperCommand(_ response: HelperResponse?) {
         guard let response, response.ok, let status = response.status else {
-            lastError = response?.message ?? "Helper가 응답하지 않습니다."
+            lastError = response?.message ?? l.errHelperNoResponse
             return
         }
         lastError = status.lastHardwareError

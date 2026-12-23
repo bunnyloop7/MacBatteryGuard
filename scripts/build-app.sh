@@ -26,6 +26,13 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>ko</string>
+        <string>ja</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>MacBatteryGuard</string>
     <key>CFBundleIdentifier</key>

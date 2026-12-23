@@ -5,6 +5,14 @@ public enum BatteryControlMode: String, Codable, Sendable, CaseIterable {
     case manual
 }
 
+/// One-click recommended battery longevity presets tailored to plugging habits.
+public enum LongevityPreset: String, Codable, Sendable, CaseIterable, Hashable {
+    /// Desk / plugged-in most of the week (~1 unplug/week): 50–60% Sailing minimizes calendar aging.
+    case desk60
+    /// Daily / portable mix: 70–80% Sailing balances longevity with everyday mobility.
+    case portable80
+}
+
 /// Sleep prevention the user switched on by hand.
 public struct AwakeSession: Codable, Sendable, Equatable {
     /// nil keeps the Mac awake until the user stops it.
@@ -216,17 +224,42 @@ public struct AppSettings: Codable, Sendable, Equatable {
         .hot, .thermalPaused, .lowBattery, .calibrationDue, .slowCharger
     ]
 
-    /// Applies the scientifically optimal settings across charging, sleep safety, power mode, and alerts.
-    public mutating func applyMaxLongevityPreset(now: Date = Date()) {
-        mode = .autoOptimal
+    /// Applies a one-click longevity preset tuned for desk/plugged-in (60%) or daily/portable (80%) usage.
+    /// - Parameter hardwareHoldsLimitAsleep: True when macOS 27 native limit or firmware hysteresis enforces
+    ///   the 80% cap during sleep without daemon polling. Desk 60% always pauses charging while asleep so
+    ///   neither <80% macOS limits nor legacy SMC backends can overshoot overnight.
+    public mutating func applyLongevityPreset(
+        _ preset: LongevityPreset,
+        hardwareHoldsLimitAsleep: Bool = true,
+        now: Date = Date()
+    ) {
         resetManualToOptimal()
-        preferredLimit = 80
+        manualAutoCalibrationEnabled = false
         if lastCalibrationDate == nil { lastCalibrationDate = now }
         agentAwake.safetyAutoStop = true
         agentAwake.lowBatteryStop = AgentAwakeSettings.defaultLowBatteryStop
+
+        switch preset {
+        case .desk60:
+            mode = .manual
+            manualUpperLimit = 60
+            manualSailingEnabled = true
+            manualSailingLower = 50
+            manualCalibrationIntervalDays = 60
+            // Safe macOS 27 native fallback (80-100%) only if Helper is removed; Helper enforces 60%.
+            preferredLimit = 80
+        case .portable80:
+            mode = .autoOptimal
+            manualUpperLimit = 80
+            manualSailingEnabled = true
+            manualSailingLower = 70
+            manualCalibrationIntervalDays = 30
+            preferredLimit = 80
+        }
+
         var ex = extra
         ex.drainsToLimit = true
-        ex.pausesChargingAsleep = true
+        ex.pausesChargingAsleep = (preset == .desk60) || !hardwareHoldsLimitAsleep
         ex.topUpAutoCancelHours = 4
         ex.afterMacOSCalibration = .dischargeToLimit
         ex.keepsAwakeWhileDischarging = false
@@ -240,23 +273,43 @@ public struct AppSettings: Codable, Sendable, Equatable {
         extras = ex
     }
 
-    /// True when the maximum-longevity preset settings are active.
-    public func isMaxLongevityPresetActive(usesNativeLimit: Bool, nativeEffectiveLimit: Int?) -> Bool {
+    /// True when the given one-click longevity preset is currently active.
+    public func isLongevityPresetActive(
+        _ preset: LongevityPreset,
+        usesNativeLimit: Bool,
+        nativeEffectiveLimit: Int?,
+        hardwareHoldsLimitAsleep: Bool = true
+    ) -> Bool {
         let ex = extra
         let common = ex.topUpAutoCancelHours == 4
             && agentAwake.isSafetyAutoStopEnabled
             && (agentAwake.lowBatteryStop ?? AgentAwakeSettings.defaultLowBatteryStop) == 20
         if usesNativeLimit {
-            return common && nativeEffectiveLimit == 80
+            return preset == .portable80 && common && nativeEffectiveLimit == 80
         }
-        return common
-            && mode == .autoOptimal
+        let expectedPauseAsleep = (preset == .desk60) || !hardwareHoldsLimitAsleep
+        let sharedHelper = common
+            && !manualAutoCalibrationEnabled
             && ex.drainsToLimit != false
-            && ex.pausesChargingAsleep
+            && ex.pausesChargingAsleep == expectedPauseAsleep
             && ex.afterMacOSCalibration == .dischargeToLimit
             && ex.lowPower == .belowLevel
             && ex.lowPowerLevel == 20
             && ex.highPower == .unmanaged
+        guard sharedHelper else { return false }
+        switch preset {
+        case .desk60:
+            return mode == .manual
+                && manualUpperLimit == 60
+                && manualSailingEnabled
+                && manualSailingLower == 50
+                && manualThermalGuardEnabled
+                && manualThermalPauseC == 36.0
+                && manualThermalResumeC == 33.0
+                && manualCalibrationIntervalDays == 60
+        case .portable80:
+            return mode == .autoOptimal
+        }
     }
 
     /// Clamps imported or IPC-delivered settings into safe bounds before persisting or applying.

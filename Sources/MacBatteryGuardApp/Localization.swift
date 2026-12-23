@@ -1,0 +1,1016 @@
+import Foundation
+import MacBatteryGuardCore
+
+/// Live-switchable UI copy for English (default), Korean, Japanese, and Simplified Chinese.
+struct L10n: Sendable {
+    let lang: AppLanguage
+
+    init(_ lang: AppLanguage) { self.lang = lang }
+
+    func t(_ en: String, _ ko: String, _ ja: String, _ zh: String) -> String {
+        switch lang {
+        case .english: return en
+        case .korean: return ko
+        case .japanese: return ja
+        case .chinese: return zh
+        }
+    }
+
+    // MARK: - Tabs & Footer
+
+    var tabBattery: String { t("Battery", "배터리", "バッテリー", "电池") }
+    var tabAwake: String { t("Awake", "절전 방지", "スリープ防止", "防休眠") }
+    var tabAutomation: String { t("Automate", "자동화", "自動化", "自动化") }
+    var tabSettings: String { t("Settings", "설정", "設定", "设置") }
+    var launchAtLogin: String { t("Launch at login", "로그인 시 실행", "ログイン時に起動", "登录时启动") }
+    var quit: String { t("Quit", "종료", "終了", "退出") }
+    var safeQuit: String { t("Safe Quit", "안전 종료", "安全終了", "安全退出") }
+    var languageLabel: String { t("Language", "언어", "言語", "语言") }
+    var helpLanguage: String {
+        t("Switch the app interface language immediately.",
+          "앱 화면 언어를 즉시 전환합니다.",
+          "アプリの表示言語をすぐに切り替えます。",
+          "立即切换应用界面语言。")
+    }
+
+    func formatTime(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: lang.locale))
+    }
+
+    func formatDate(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: lang.locale))
+    }
+
+    func formatDateTime(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: lang.locale))
+    }
+
+    func formatMonthDayWeekday(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle.dateTime.month().day().weekday(.abbreviated).locale(lang.locale))
+    }
+
+    // MARK: - Time & Units
+
+    func duration(_ minutes: Int) -> String {
+        let h = minutes / 60
+        let m = minutes % 60
+        switch lang {
+        case .english: return h == 0 ? "\(m)m" : "\(h)h \(m)m"
+        case .korean: return h == 0 ? "\(m)분" : "\(h)시간 \(m)분"
+        case .japanese: return h == 0 ? "\(m)分" : "\(h)時間\(m)分"
+        case .chinese: return h == 0 ? "\(m)分钟" : "\(h)小时\(m)分钟"
+        }
+    }
+
+    func remainingToLimit(_ limit: Int, _ dur: String) -> String {
+        t("\(dur) to \(limit)%", "\(limit)%까지 \(dur)", "\(limit)%まで\(dur)", "距\(limit)%还需\(dur)")
+    }
+
+    func remainingOnBattery(_ dur: String) -> String {
+        t("\(dur) left", "\(dur) 사용 가능", "残り\(dur)", "剩余\(dur)")
+    }
+
+    func hours(_ n: Int) -> String {
+        t("\(n)h", "\(n)시간", "\(n)時間", "\(n)小时")
+    }
+
+    func daysCount(_ n: Int) -> String {
+        t("\(n)d", "\(n)일", "\(n)日", "\(n)天")
+    }
+
+    // MARK: - Header & One-Click Presets
+
+    func healthSummary(_ pct: Double) -> String {
+        let v = String(format: "%.1f%%", pct)
+        return t("Health \(v)", "수명 \(v)", "最大容量 \(v)", "健康度 \(v)")
+    }
+
+    func cycleSummary(_ count: Int, rated: Int?) -> String {
+        if let rated {
+            return t("\(count)/\(rated) cycles", "사이클 \(count)/\(rated)회", "充放電 \(count)/\(rated)回", "循环 \(count)/\(rated)次")
+        }
+        return t("\(count) cycles", "사이클 \(count)회", "充放電 \(count)回", "循环 \(count)次")
+    }
+
+    var presetSectionLabel: String { t("One-Click Longevity", "원클릭 수명 세팅", "ワンクリック長寿命", "一键护电方案") }
+    var presetDeskTitle: String { t("Desk 60%", "상시 거치 (60%)", "常時接続 (60%)", "常驻电源 (60%)") }
+    var presetPortableTitle: String { t("Portable 80%", "이동 겸용 (80%)", "携帯兼用 (80%)", "移动兼顾 (80%)") }
+
+    var helpPresetDesk: String {
+        t("Best when plugged in ~6 days/week (unplugging ~once a week): 50–60% Sailing, 36°C heat guard, pause charging while asleep, auto-drain above limit, 60-day calibration reminder, Top Up 4h auto-reset, 20% low power & core alerts. Use Top Up before long outings.",
+          "일주일에 1회 이하로 충전기를 빼는 상시 거치 환경의 수명 극대화 세팅: 50–60% Sailing · 36°C 발열 보호 · 잠자는 동안 충전 멈춤 · 상한 초과 방전 · 60일 보정 권장 알림 · Top Up 4시간 자동 복귀 · 20% 저전력 · 보호 알림. 긴 외출 전엔 Top Up을 누르세요.",
+          "週1回以下の持ち出し・デスク常時接続向けの長寿命設定：50–60% Sailing・36°C発熱保護・スリープ中充電停止・超過放電・60日キャリブ通知・Top Up 4時間自動解除・20%低電力・保護通知。外出前のみTop Upを使用。",
+          "适合每周仅拔电约1次的常驻桌面环境：50–60% Sailing、36°C过热保护、休眠时暂停充电、超限自动放电、60天校准提醒、Top Up 4小时自动恢复、20%低电量模式与核心提醒。长时间外出前点击Top Up即可。")
+    }
+
+    var presetDeskNeedsHelperInline: String {
+        t("Desk 60% requires Helper (install in Settings).",
+          "상시 거치(60%)는 설정 탭에서 Helper 설치 후 사용할 수 있습니다.",
+          "常時接続(60%)は設定タブでHelperを導入すると有効になります。",
+          "常驻电源(60%)需在设置页安装Helper后启用。")
+    }
+
+    var helpPresetDeskNeedsHelper: String {
+        t("Requires the root Helper for limits below 80%. Install it in Settings.",
+          "80% 미만 상시 거치(60%) 세팅에는 확장 제어(Helper)가 필요합니다. 설정 탭에서 바로 설치할 수 있습니다.",
+          "80%未満の上限設定にはHelperが必要です。設定タブからワンクリックでインストールできます。",
+          "低于80%的上限需要安装Helper。可在设置标签页一键安装。")
+    }
+
+    var helpPresetPortable: String {
+        t("Best when moving between desk and battery often: 70–80% Sailing, 36°C heat guard, auto-drain above limit, sleep-safe 80% cap, 30-day calibration reminder, Top Up 4h auto-reset, 20% low power & core alerts.",
+          "충전과 외출을 자주 오가는 일반 사용 권장 세팅: 70–80% Sailing · 36°C 발열 보호 · 잠자기 중 안전 상한 유지 · 30일 보정 권장 알림 · Top Up 4시간 자동 복귀 · 20% 저전력 · 보호 알림.",
+          "デスクと持ち出しを行き来する標準設定：70–80% Sailing・36°C発熱保護・スリープ時安全上限維持・30日キャリブ通知・Top Up 4時間自動解除・20%低電力・保護通知。",
+          "适合经常在插电与外出间切换的均衡设置：70–80% Sailing、36°C过热保护、休眠安全上限保护、30天校准提醒、Top Up 4小时自动恢复、20%低电量模式与核心提醒。")
+    }
+
+    var helpPowerLowPill: String {
+        t("macOS Low Power Mode is active to extend battery life and reduce heat.",
+          "현재 macOS 저전력 모드가 켜져 있어 전력 소비와 발열을 줄입니다.",
+          "現在macOS低電力モードが有効で、消費電力と発熱を抑えています。",
+          "当前已开启macOS低电量模式，以延长续航并降低发热。")
+    }
+
+    var helpPowerHighPill: String {
+        t("macOS High Power Mode is active for sustained peak performance.",
+          "현재 macOS 고성능 모드가 켜져 있어 냉각·성능을 최대로 유지합니다.",
+          "現在macOS高出力モードが有効で、最大性能を維持しています。",
+          "当前已开启macOS高功率模式，以维持持续峰值性能。")
+    }
+
+    var helpPhaseDefault: String {
+        t("Current battery charging and protection state.",
+          "현재 배터리 충전 및 보호 상태입니다.",
+          "現在のバッテリー充電・保護状態です。",
+          "当前电池充电与保护状态。")
+    }
+
+    var helpHardwarePercent: String {
+        t("Raw charge percentage reported directly by the battery gauge.",
+          "배터리 칩이 직접 측정한 원시 잔량입니다.",
+          "バッテリーチップが直接計測した生の残量です。",
+          "电池芯片直接上报的原始电量百分比。")
+    }
+
+    var helpMacOSPercent: String {
+        t("Current battery percentage reported by macOS.",
+          "macOS가 표시하는 현재 배터리 잔량입니다.",
+          "macOSが表示する現在のバッテリー残量です。",
+          "macOS显示的当前电池电量。")
+    }
+
+    var helpTemperature: String {
+        t("Current battery pack temperature. Charging above 36°C accelerates wear.",
+          "현재 배터리 팩 온도입니다. 36°C 이상 고온 충전은 수명 저하를 가속합니다.",
+          "現在のバッテリー温度です。36°C以上での充電は劣化を早めます。",
+          "当前电池组温度。高于36°C充电会加速电池老化。")
+    }
+
+    var helpPowerCharging: String {
+        t("Live power flowing into the battery.",
+          "배터리로 들어가는 실시간 충전 전력입니다.",
+          "バッテリーへ充電中のリアルタイム電力です。",
+          "当前充入电池的实时功率。")
+    }
+
+    var helpPowerDischarging: String {
+        t("Live power drawn from the battery.",
+          "배터리에서 나가는 실시간 방전 전력입니다.",
+          "バッテリーから放電中のリアルタイム電力です。",
+          "当前电池输出的实时功率。")
+    }
+
+    func helpHealth(_ design: Int, _ maxCap: Int) -> String {
+        t("Current max capacity (\(maxCap) mAh) vs factory design capacity (\(design) mAh).",
+          "공장 설계 용량(\(design) mAh) 대비 현재 최대 충전 용량(\(maxCap) mAh) 비율입니다.",
+          "設計容量(\(design) mAh)に対する現在の最大容量(\(maxCap) mAh)の割合です。",
+          "当前最大容量（\(maxCap) mAh）与出厂设计容量（\(design) mAh）的比值。")
+    }
+
+    func helpCycles(_ rated: Int?) -> String {
+        if let rated {
+            return t("Completed charge cycles out of Apple's \(rated)-cycle rating.",
+                     "누적 완전 충방전 횟수 / Apple 설계 수명 기준(\(rated)회)입니다.",
+                     "累計充放電サイクル数 / Apple設計基準（\(rated)回）です。",
+                     "累计完整充放电循环次数 / Apple设计标准（\(rated)次）。")
+        }
+        return t("Total completed charge cycles.",
+                 "누적 완전 충방전 횟수입니다.",
+                 "累計充放電サイクル数です。",
+                 "累计完整充放电循环次数。")
+    }
+
+    var helpBackend: String {
+        t("Active charge-control backend for this Mac and macOS version.",
+          "현재 사용 중인 충전 제어 방식입니다.",
+          "現在使用中の充電制御方式です。",
+          "当前使用的充电控制后端。")
+    }
+
+    // MARK: - Banners
+
+    func conflictTitle(_ names: String) -> String {
+        t("Conflicting app detected: \(names)",
+          "충돌 앱 감지: \(names)",
+          "競合アプリを検出: \(names)",
+          "检测到冲突应用：\(names)")
+    }
+
+    var conflictNote: String {
+        t("Charge control is paused so apps don't overwrite each other.",
+          "서로 충전 제한을 덮어쓰지 않도록 제어를 멈췄습니다.",
+          "設定の上書き競合を防ぐため制御を一時停止しています。",
+          "已暂停充电控制，避免多个应用互相覆盖限制。")
+    }
+
+    var quitConflictApps: String { t("Quit Conflicting Apps", "충돌 앱 종료", "競合アプリを終了", "退出冲突应用") }
+    var helpQuitConflict: String {
+        t("Sends a normal quit request to detected conflicting battery apps.",
+          "감지된 다른 배터리 제어 앱에 정상 종료를 요청합니다.",
+          "検出された他のバッテリー制御アプリに通常終了を要求します。",
+          "向检测到的冲突电池控制应用发送正常退出请求。")
+    }
+
+    var slowChargerTitle: String { t("Weak Charger", "충전기 출력 부족", "充電器出力不足", "充电器功率不足") }
+    func slowChargerNote(_ watts: Double) -> String {
+        let w = String(format: "%.1fW", watts)
+        return t("Plugged in, but system load exceeds charger input (draining at \(w)).",
+                 "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 \(w)로 소모되고 있습니다.",
+                 "電源接続中ですが消費電力が上回り、バッテリーが\(w)で減少しています。",
+                 "已连接电源，但系统负载高于充电器输入，电池正以\(w)消耗。")
+    }
+
+    var calDueTitle: String { t("Calibration Recommended", "배터리 보정 권장", "バッテリーキャリブ推奨", "建议进行电池校准") }
+    func calDueNote(_ days: Int) -> String {
+        t("\(days) days have passed since the last calibration. Run a cycle to keep battery readings accurate.",
+          "마지막 보정 이후 \(days)일이 지났습니다. 잔량 정확도를 유지하려면 보정을 진행해 주세요.",
+          "前回のキャリブレーションから\(days)日経過しました。残量精度を保つため実行を推奨します。",
+          "距离上次校准已过去\(days)天。建议执行一次校准以保持电量读数准确。")
+    }
+
+    var calibrateNow: String { t("Calibrate Now", "지금 보정", "今すぐ開始", "立即校准") }
+    var snooze7Days: String { t("Remind in 7d", "7일 뒤 알림", "7日後に再通知", "7天后提醒") }
+    var helpCalibrateNow: String {
+        t("Runs a plugged-in 100%→15%→100%→limit calibration cycle.",
+          "충전기를 꽂은 채 100%→15%→100%→제한 순서로 잔량 센서를 보정합니다.",
+          "電源接続のまま100%→15%→100%→上限の順で残量センサーを補正します。",
+          "在插电状态下执行100%→15%→100%→上限的校准周期。")
+    }
+    var helpSnooze7d: String {
+        t("Hides the calibration reminder for 7 days.",
+          "보정 권장 알림을 7일 동안 숨깁니다.",
+          "キャリブレーション推奨通知を7日間非表示にします。",
+          "将校准提醒延后7天。")
+    }
+
+    var noChargeControlTitle: String {
+        t("Charge control unavailable on this macOS",
+          "이 macOS에서는 충전을 제어할 수 없습니다",
+          "このmacOSでは充電制御を利用できません",
+          "当前macOS无法控制充电")
+    }
+    var noChargeControlNote: String {
+        t("The charge-limit interface appears to have changed. Awake Guard and battery telemetry still work.",
+          "충전 제한 방식이 바뀐 것 같습니다. 앱을 업데이트해야 하며, 절전 방지와 배터리 정보는 그대로 동작합니다.",
+          "充電制限の仕組みが変更された可能性があります。スリープ防止とバッテリー監視は動作します。",
+          "系统充电限制接口可能已变更，但防休眠与电池监控仍可正常使用。")
+    }
+
+    var helperUpdateTitle: String {
+        t("Helper Update Required", "확장 제어(Helper) 업데이트 필요", "Helperの更新が必要", "需要更新Helper")
+    }
+    var helperUpdateNote: String {
+        t("App and Helper versions differ. Reinstall with one admin prompt.",
+          "앱과 Helper 버전이 다릅니다. 관리자 인증 한 번으로 바로 업데이트할 수 있습니다.",
+          "アプリとHelperのバージョンが異なります。管理者認証1回ですぐ更新できます。",
+          "应用与Helper版本不一致，点击一次管理员授权即可更新。")
+    }
+    var helperMissingTitle: String {
+        t("Helper Not Connected (Monitor Only)",
+          "충전 제어 Helper 미연결 (모니터링 전용)",
+          "Helper未接続（監視のみ）",
+          "未连接Helper（仅监控）")
+    }
+    var helperMissingNote: String {
+        t("Install the Helper with one admin prompt to enable charge control.",
+          "관리자 인증 한 번으로 Helper를 설치하면 충전 제어가 바로 켜집니다.",
+          "管理者認証1回でHelperをインストールすると充電制御が有効になります。",
+          "通过一次管理员授权安装Helper即可开启充电控制。")
+    }
+
+    var installing: String { t("Installing...", "설치 중...", "インストール中...", "安装中...") }
+    var uninstalling: String { t("Removing...", "제거 중...", "削除中...", "卸载中...") }
+    var reinstallNow: String { t("Reinstall Now", "지금 다시 설치", "今すぐ再インストール", "立即重新安装") }
+    var installNow: String { t("Install Now", "지금 설치", "今すぐインストール", "立即安装") }
+    var openNotificationSettings: String { t("Notification Settings", "알림 설정 열기", "通知設定を開く", "打开通知设置") }
+    var revealInFinder: String { t("Show in Finder", "Finder에서 보기", "Finderで表示", "在访达中显示") }
+    var undo: String { t("Undo", "되돌리기", "元に戻す", "撤销") }
+    var helpUndoPreset: String {
+        t("Restore the settings from right before applying the preset.",
+          "방금 적용한 수명 프리셋 직전의 설정으로 복원합니다.",
+          "プリセット適用直前の設定に戻します。",
+          "恢复应用预设之前的原有设置。")
+    }
+    var helpInstallHelper: String {
+        t("Uses macOS administrator password or Touch ID to install the bundled Helper directly.",
+          "macOS 관리자 암호 또는 Touch ID 인증으로 확장 제어 Helper를 바로 설치합니다.",
+          "macOS管理者パスワードまたはTouch IDで同梱Helperを直接インストールします。",
+          "通过macOS管理员密码或触控ID直接安装内置Helper。")
+    }
+
+    // MARK: - Phases & Details
+
+    var phaseOnBattery: String { t("On Battery", "배터리 사용 중", "バッテリー駆動", "电池供电") }
+    func phaseChargingTo(_ limit: Int) -> String { t("Charging to \(limit)%", "\(limit)%까지 충전 중", "\(limit)%まで充電中", "正在充电至\(limit)%") }
+    var phaseTopUpCharging: String { t("Top Up to 100%", "Top Up 100% 충전 중", "Top Up 100%充電中", "Top Up 充至100%中") }
+    var phaseTopUpFull: String { t("Top Up Complete (100%)", "Top Up 완료 (100%)", "Top Up 完了 (100%)", "Top Up 已充满 (100%)") }
+    var phaseMacOSCalibrating: String { t("macOS Calibrating", "macOS 보정 충전 중", "macOS補正充電中", "macOS校准充电中") }
+    var phaseFull: String { t("Full (100%)", "충전 완료 (100%)", "満充電 (100%)", "已充满 (100%)") }
+    func phaseHolding(_ limit: Int) -> String { t("Holding at \(limit)%", "\(limit)% 유지 중", "\(limit)%で維持中", "保持在\(limit)%") }
+    func phaseDrainingTo(_ limit: Int) -> String { t("Draining to \(limit)%", "\(limit)%까지 낮추는 중", "\(limit)%まで放電中", "正在放电至\(limit)%") }
+    var phaseWaiting: String { t("Waiting", "충전 대기 중", "充電待機中", "等待充电") }
+    var phaseMonitoring: String { t("Monitoring", "모니터링 중", "監視中", "监控中") }
+    func phaseSailing(_ lo: Int, _ hi: Int) -> String { t("Sailing (\(lo)%–\(hi)%)", "Sailing 대기 (\(lo)%–\(hi)%)", "Sailing待機 (\(lo)%–\(hi)%)", "Sailing待机 (\(lo)%–\(hi)%)") }
+    var phaseThermalPaused: String { t("Heat Guard Paused", "발열 보호 중", "発熱保護で一時停止", "过热保护已暂停") }
+    var phaseCalibrating: String { t("Calibrating", "보정 중", "キャリブ中", "校准中") }
+    var phasePaused: String { t("Charging Paused", "충전 일시정지", "充電一時停止", "充电已暂停") }
+    var phaseDischarging: String { t("Discharging", "방전 중", "放電中", "放电中") }
+    var phaseUnsupported: String { t("Unsupported", "충전 제어 미지원", "制御非対応", "不支持充电控制") }
+
+    var detailNativePastLimit: String {
+        t("macOS occasionally charges past the limit to recalibrate the battery, then returns to your limit.",
+          "macOS가 배터리 잔량을 다시 재려고 가끔 제한을 넘겨 충전합니다. 끝나면 제한으로 돌아갑니다.",
+          "macOSは残量計測のため稀に上限を超えて充電し、完了後に上限へ戻ります。",
+          "macOS偶尔会超过上限充电以重新校准电量，完成后会自动回到上限。")
+    }
+
+    func detailMacOSCalibrating(_ actionTitle: String) -> String {
+        t("macOS is charging to 100% to recalibrate. Afterward: \(actionTitle).",
+          "macOS가 잔량을 다시 재려고 100%까지 충전 중입니다. 완료 후 '\(actionTitle)'을 실행합니다.",
+          "macOSが残量補正のため100%まで充電中です。完了後「\(actionTitle)」を実行します。",
+          "macOS正在充至100%进行校准，完成后将执行“\(actionTitle)”。")
+    }
+
+    func detailThermalPaused(_ nowTemp: String, _ resumeTemp: String) -> String {
+        t("Charging paused at \(nowTemp). Resumes automatically at \(resumeTemp) or below.",
+          "배터리가 \(nowTemp)라 충전을 멈췄습니다. \(resumeTemp) 이하로 식으면 다시 충전합니다.",
+          "バッテリーが\(nowTemp)のため充電を停止中です。\(resumeTemp)以下で再開します。",
+          "电池温度已达\(nowTemp)，已暂停充电；降至\(resumeTemp)以下自动恢复。")
+    }
+
+    func detailSailing(_ lo: Int) -> String {
+        t("Will resume charging once battery drops to \(lo)% or below.",
+          "\(lo)% 이하로 내려가면 다시 충전합니다.",
+          "\(lo)%以下になると再び充電を開始します。",
+          "电量降至\(lo)%或以下时将重新开始充电。")
+    }
+
+    var detailPaused: String {
+        t("Charging stays paused until you resume or unplug.",
+          "다시 시작하거나 충전기를 뺄 때까지 충전하지 않습니다.",
+          "再開するか電源を外すまで充電を停止します。",
+          "在手动恢复或拔掉电源前将保持暂停充电。")
+    }
+
+    var detailDischarging: String {
+        t("Running on battery power while plugged in.",
+          "충전기를 꽂은 채 배터리를 먼저 씁니다.",
+          "電源接続のままバッテリーを優先消費しています。",
+          "插电状态下优先消耗电池电量。")
+    }
+
+    func detailTopUpFull(_ hours: Int) -> String {
+        if hours > 0 {
+            return t("Returns to your limit on unplug or after \(hours)h.",
+                     "충전기를 빼거나 \(hours)시간이 지나면 원래 제한으로 돌아갑니다.",
+                     "電源を外すか\(hours)時間経過後に元の制限へ戻ります。",
+                     "拔掉电源或\(hours)小时后将自动恢复原充电上限。")
+        }
+        return t("Returns to your limit automatically when unplugged.",
+                 "충전기를 빼면 원래 제한으로 돌아갑니다.",
+                 "電源を外すと元の制限へ自動的に戻ります。",
+                 "拔掉电源后自动恢复原充电上限。")
+    }
+
+    func calStep(_ stage: CalibrationStage, upper: Int) -> String {
+        switch stage {
+        case .chargingTo100: return t("1/4 · Charging to 100%", "1/4 · 100%까지 충전", "1/4 · 100%まで充電", "1/4 · 充电至100%")
+        case .dischargingTo15: return t("2/4 · Discharging to 15%", "2/4 · 15%까지 방전", "2/4 · 15%まで放電", "2/4 · 放电至15%")
+        case .rechargingTo100: return t("3/4 · Recharging to 100%", "3/4 · 100%까지 다시 충전", "3/4 · 100%まで再充電", "3/4 · 重新充至100%")
+        case .dischargingToTarget, .idle: return t("4/4 · Returning to \(upper)%", "4/4 · \(upper)%까지 방전", "4/4 · \(upper)%へ戻し中", "4/4 · 恢复至\(upper)%")
+        }
+    }
+
+    func calStepWaiting(_ step: String) -> String {
+        t("\(step) · Plug in charger to continue.",
+          "\(step) · 충전기를 꽂으면 이어집니다.",
+          "\(step) · 充電器を接続すると再開します。",
+          "\(step) · 插上充电器后将继续。")
+    }
+
+    var backendNative: String { t("macOS Limit", "macOS 충전 제한", "macOS制限", "macOS限制") }
+    var backendDetecting: String { t("Detecting", "감지 중", "検出中", "检测中") }
+    var backendUnsupported: String { t("Unsupported", "미지원", "非対応", "不支持") }
+
+    // MARK: - Domain Titles
+
+    func alertTitle(_ kind: AlertKind) -> String {
+        switch kind {
+        case .limitReached: return t("Charge Limit Reached", "충전 제한 도달", "充電上限に到達", "已达充电上限")
+        case .topUpComplete: return t("Top Up Complete (100%)", "Top Up (100%) 완료", "Top Up (100%) 完了", "Top Up 已充满 (100%)")
+        case .lowBattery: return t("Low Battery", "배터리 부족", "バッテリー残量低下", "电池电量低")
+        case .hot: return t("High Battery Temperature", "배터리 고온", "バッテリー高温", "电池温度过高")
+        case .thermalPaused: return t("Heat Protection Activated", "발열 보호 작동", "発熱保護が作動", "过热保护已触发")
+        case .calibrationDue: return t("Calibration Recommended", "배터리 보정 권장", "キャリブレーション推奨", "建议校准电池")
+        case .calibrationComplete: return t("Calibration Complete", "배터리 보정 완료", "キャリブレーション完了", "电池校准完成")
+        case .slowCharger: return t("Weak Charger Detected", "충전기 출력 부족", "充電器出力不足", "充电器功率不足")
+        case .awakeEnded: return t("Sleep Prevention Ended", "절전 방지 종료", "スリープ防止終了", "防休眠已结束")
+        case .schedule: return t("Schedule Executed", "예약 실행", "スケジュール実行", "定时任务已执行")
+        }
+    }
+
+    func alertTip(_ kind: AlertKind) -> String {
+        switch kind {
+        case .limitReached: return t("Notifies when battery reaches your charge limit.", "배터리가 설정한 충전 상한에 도달했을 때 알립니다.", "設定した充電上限に達した時に通知します。", "电量达到设定的充电上限时通知。")
+        case .topUpComplete: return t("Notifies when Top Up finishes charging to 100%.", "외출용 Top Up이 100% 충전 완료되었을 때 알립니다.", "Top Upが100%充電完了した時に通知します。", "Top Up充满至100%时通知。")
+        case .lowBattery: return t("Notifies on battery when charge drops below your threshold.", "충전기 없이 사용 중 잔량이 설정 기준 이하로 떨어질 때 알립니다.", "バッテリー駆動時に残量が基準以下になると通知します。", "使用电池且电量低于阈值时通知。")
+        case .hot: return t("Notifies when battery temperature rises above your threshold.", "배터리 온도가 설정 기준 이상으로 높아질 때 알립니다.", "バッテリー温度が基準以上になった時に通知します。", "电池温度高于设定阈值时通知。")
+        case .thermalPaused: return t("Notifies when Heat Protection pauses charging.", "발열 보호가 작동해 충전을 일시 정지했을 때 알립니다.", "発熱保護により充電が一時停止した時に通知します。", "过热保护暂停充电时通知。")
+        case .calibrationDue: return t("Notifies when the recommended calibration interval has elapsed.", "마지막 보정 이후 권장 주기가 지났을 때 알립니다.", "前回のキャリブレーションから推奨期間が経過した時に通知します。", "距离上次校准达到建议周期时通知。")
+        case .calibrationComplete: return t("Notifies when a 4-stage calibration cycle finishes.", "4단계 배터리 보정이 완료되었을 때 알립니다.", "4段階キャリブレーションが完了した時に通知します。", "4阶段电池校准完成时通知。")
+        case .slowCharger: return t("Notifies if battery drains while plugged in due to high load.", "충전기 연결 중 소비 전력이 더 커서 배터리가 줄어들 때 알립니다.", "充電中にもかかわらず消費電力が上回り残量が減る時に通知します。", "插电状态下因负载过高导致掉电时通知。")
+        case .awakeEnded: return t("Notifies when a manual awake session ends by timer or safety guard.", "직접 절전 방지가 시간 만료나 안전 조건으로 종료될 때 알립니다.", "手動スリープ防止が時間切れや安全解除で終了した時に通知します。", "手动防休眠因定时结束或安全保护停止时通知。")
+        case .schedule: return t("Notifies whenever a scheduled automation rule runs.", "예약해 둔 자동화 규칙이 실행되었을 때 알립니다.", "予約した自動化ルールが実行された時に通知します。", "定时自动化规则执行时通知。")
+        }
+    }
+
+    func afterMacOSCalTitle(_ action: AfterMacOSCalibrationAction) -> String {
+        switch action {
+        case .dischargeToLimit: return t("Discharge to limit", "제한까지 방전", "上限まで放電", "放电至上限")
+        case .holdWithoutDischarge: return t("Hold without draining", "현재 잔량 유지", "現在残量を維持", "保持当前电量")
+        case .continueCalibration: return t("Continue full calibration", "전체 보정 이어서 진행", "フルキャリブを続行", "继续完整校准")
+        }
+    }
+
+    func powerModeTitle(_ level: PowerModeLevel) -> String {
+        switch level {
+        case .automatic: return t("Auto", "자동", "自動", "自动")
+        case .lowPower: return t("Low Power", "저전력", "低電力", "低电量")
+        case .highPower: return t("High Power", "고성능", "高出力", "高功率")
+        }
+    }
+
+    func energyThresholdTitle(_ threshold: EnergyThreshold) -> String {
+        switch threshold {
+        case .low: return t("Low", "낮음", "低", "低")
+        case .medium: return t("Med", "보통", "標準", "中")
+        case .high: return t("High", "높음", "高", "高")
+        }
+    }
+
+    func homeSectionTitle(_ section: HomeSection) -> String {
+        switch section {
+        case .powerFlow: return t("Power Flow", "전력 흐름", "電力フロー", "功率流向")
+        case .history: return t("Charts & Health", "잔량·온도·수명 기록", "グラフ・履歴", "电量/温度/健康图表")
+        case .energyApps: return t("Energy Impact Apps", "전력을 많이 쓰는 앱", "高消費電力アプリ", "高耗电应用")
+        case .details: return t("Battery & Charger Details", "배터리·충전기 정보", "バッテリー・充電器詳細", "电池与充电器详情")
+        }
+    }
+
+    func actionTitle(_ action: AutomationAction) -> String {
+        switch action {
+        case .setLimit(let p): return t("Set limit to \(p)%", "충전 제한 \(p)%", "充電上限 \(p)%", "设置充电上限 \(p)%")
+        case .autoOptimal: return t("Auto-Optimal Mode", "오토 수명 최적화", "自動最適モード", "自动寿命优化")
+        case .topUp: return t("Top Up (100%)", "Top Up (100%)", "Top Up (100%)", "Top Up (100%)")
+        case .normalCharging: return t("Resume Normal Charging", "평소 충전으로 돌아가기", "通常充電へ戻す", "恢复正常充电")
+        case .pauseCharging: return t("Pause Charging", "충전 일시정지", "充電一時停止", "暂停充电")
+        case .discharge(let p): return t("Discharge to \(p)%", "\(p)%까지 방전", "\(p)%まで放電", "放电至 \(p)%")
+        case .calibrate: return t("Start Calibration", "보정 시작", "キャリブ開始", "开始校准")
+        case .lowPower(let on): return on ? t("Low Power On", "저전력 모드 켜기", "低電力モードON", "开启低电量模式") : t("Low Power Off", "저전력 모드 끄기", "低電力モードOFF", "关闭低电量模式")
+        case .highPower(let on): return on ? t("High Power On", "고성능 모드 켜기", "高出力モードON", "开启高功率模式") : t("High Power Off", "고성능 모드 끄기", "高出力モードOFF", "关闭高功率模式")
+        case .powerMode(let level): return t("Power Mode: \(powerModeTitle(level))", "전원 모드: \(powerModeTitle(level))", "電源モード: \(powerModeTitle(level))", "电源模式：\(powerModeTitle(level))")
+        case .sailing(let on): return on ? t("Sailing On", "Sailing 켜기", "Sailing ON", "开启 Sailing") : t("Sailing Off", "Sailing 끄기", "Sailing OFF", "关闭 Sailing")
+        case .keepAwake(let h): return h.map { t("Keep Awake \($0)h", "\($0)시간 절전 방지", "\($0)時間スリープ防止", "防休眠 \($0)小时") } ?? t("Keep Awake Indefinitely", "계속 절전 방지", "無期限スリープ防止", "持续防休眠")
+        case .allowSleep: return t("Allow Sleep", "절전 방지 끄기", "スリープ防止OFF", "关闭防休眠")
+        }
+    }
+
+    func hotkeyLabel(_ shortcut: GlobalHotkeyManager.Shortcut) -> String {
+        switch shortcut {
+        case .toggleTopUp: return t("⌃⌥⌘T · Toggle Top Up", "⌃⌥⌘T · Top Up 토글", "⌃⌥⌘T · Top Up切替", "⌃⌥⌘T · 切换 Top Up")
+        case .togglePause: return t("⌃⌥⌘P · Pause / Resume", "⌃⌥⌘P · 충전 일시정지/재개", "⌃⌥⌘P · 充電停止/再開", "⌃⌥⌘P · 暂停/恢复充电")
+        case .toggleAwake: return t("⌃⌥⌘A · Toggle Awake", "⌃⌥⌘A · 직접 절전 방지 토글", "⌃⌥⌘A · スリープ防止切替", "⌃⌥⌘A · 切换防休眠")
+        case .toggleLowPower: return t("⌃⌥⌘L · Toggle Low Power", "⌃⌥⌘L · 저전력 모드 토글", "⌃⌥⌘L · 低電力モード切替", "⌃⌥⌘L · 切换低电量模式")
+        }
+    }
+
+    // MARK: - Battery Tab
+
+    var modeAutoOptimal: String { t("Auto-Optimal", "오토 수명 최적화", "自動最適", "自动优化") }
+    var modeManual: String { t("Manual", "수동 설정", "手動設定", "手动设置") }
+    var helpModePicker: String {
+        t("Auto applies 70–80% Sailing and 36°C Heat Guard; Manual lets you customize every limit.",
+          "오토는 권장 70–80% Sailing과 36°C 발열 보호를 자동 적용하고, 수동은 모든 한계값을 직접 지정합니다.",
+          "自動は推奨70–80% Sailingと36°C発熱保護を適用し、手動では全数値を個別に設定できます。",
+          "自动模式应用推荐的70–80% Sailing与36°C过热保护；手动模式可自定义各项参数。")
+    }
+
+    var chargeLimit: String { t("Charge Limit", "충전 제한", "充電上限", "充电上限") }
+    var stopTopUp: String { t("Stop Top Up", "Top Up 중지", "Top Up 停止", "停止 Top Up") }
+    var startTopUp: String { t("Top Up to 100%", "외출용 Top Up (100%)", "外出用 Top Up (100%)", "外出充至 100% (Top Up)") }
+    var helpTopUp: String {
+        t("Temporarily charges to 100% before going out, then automatically returns to your limit on unplug or timeout.",
+          "외출 전 일시적으로 100%까지 충전합니다. 충전기를 빼거나 자동 해제 시간이 지나면 원래 제한으로 돌아갑니다.",
+          "外出前に一時的に100%まで充電します。電源を外すか設定時間後に自動で元の制限に戻ります。",
+          "外出前临时充至100%，拔掉电源或超时后自动恢复原充电上限。")
+    }
+
+    func nativeTopUpNote(_ restore: Int) -> String {
+        t("Returns to \(restore)% after reaching 100% and unplugging, or when quitting the app.",
+          "100% 충전 후 충전기를 빼거나 앱을 종료하면 \(restore)% 제한으로 돌아갑니다.",
+          "100%充電後に電源を外すかアプリを終了すると\(restore)%制限に戻ります。",
+          "充满100%并拔掉电源或退出应用后将恢复为\(restore)%上限。")
+    }
+
+    var nativeLimitNote: String {
+        t("macOS enforces this limit even after quitting. If changed elsewhere, the app restores your choice on launch and wake. Battery drains down to the limit if plugged in above it.",
+          "macOS가 제한을 유지하므로 앱을 종료해도 적용됩니다. 다른 곳에서 제한을 바꾸면 앱을 켤 때와 맥이 깨어날 때 고른 값으로 되돌립니다. 잔량이 제한보다 높으면 충전기를 꽂아도 제한까지 배터리를 씁니다.",
+          "macOSが制限を維持するためアプリ終了後も有効です。外部で変更された場合は起動・復帰時に元へ戻します。残量が上限超の場合は接続中でも上限まで放電します。",
+          "macOS会在应用退出后继续保持该限制；若在其他地方被更改，应用会在启动与唤醒时恢复。电量高于上限时即使插电也会优先消耗至上限。")
+    }
+
+    var resumeCharging: String { t("Resume", "다시 충전", "充電再開", "恢复充电") }
+    var pauseCharging: String { t("Pause", "일시정지", "一時停止", "暂停") }
+    var discharge: String { t("Discharge", "방전", "放電", "放电") }
+    var calibrate: String { t("Calibrate", "보정", "キャリブ", "校准") }
+    var stopCalibrate: String { t("Stop", "보정 중지", "中止", "停止校准") }
+    var stopShort: String { t("Stop", "중지", "停止", "停止") }
+
+    func toCurrentLimit(_ limit: Int) -> String { t("To current limit (\(limit)%)", "현재 제한(\(limit)%)까지", "現在の上限(\(limit)%)まで", "放至当前上限 (\(limit)%)") }
+    func toLevel(_ level: Int) -> String { t("To \(level)%", "\(level)%까지", "\(level)%まで", "放至 \(level)%") }
+
+    var helpResume: String { t("Ends pause/discharge and resumes your normal charge-limit policy.", "일시정지·방전을 끝내고 설정된 충전 제한 정책으로 돌아갑니다.", "一時停止・放電を終了し通常の充電制限へ戻します。", "结束暂停或放电，恢复正常充电限制策略。") }
+    var helpPause: String { t("Holds battery at the current level and powers the Mac from the adapter.", "현재 잔량에서 충전을 멈추고 어댑터 전원으로만 맥을 사용합니다.", "現在の残量で充電を止め、アダプタ電源のみで駆動します。", "保持当前电量暂停充电，仅使用电源适配器供电。") }
+    var helpDischarge: String { t("Uses battery power down to a target level even while plugged in.", "충전기를 꽂은 상태에서 목표 잔량까지 배터리를 먼저 사용합니다.", "電源接続中でも目標残量までバッテリーを優先使用します。", "插电状态下优先消耗电池电量直至目标百分比。") }
+    var helpCalibrate: String { t("Runs a 4-stage 100%→15%→100%→limit cycle to keep battery gauge readings accurate.", "100%→15%→100%→제한 4단계 자동 사이클로 배터리 잔량 표시 오차를 보정합니다.", "100%→15%→100%→上限の4段階で残量表示の誤差を補正します。", "执行100%→15%→100%→上限的4阶段周期以校准电量计读数。") }
+
+    var calInProgress: String { t("Calibration in Progress", "배터리 보정 진행 중", "キャリブレーション実行中", "电池校准进行中") }
+    func elapsed(_ dur: String) -> String { t("Elapsed \(dur)", "경과 \(dur)", "経過 \(dur)", "已耗时 \(dur)") }
+    var calRunningNote: String {
+        t("Sleep is prevented during calibration. Unplugging pauses it; reconnecting resumes.",
+          "보정 중에는 절전이 자동으로 방지됩니다. 충전기를 빼면 잠시 대기하고 다시 꽂으면 이어집니다.",
+          "実行中はスリープが自動防止されます。電源を外すと待機し、再接続で再開します。",
+          "校准期间将自动防止休眠；拔掉电源会暂停，重新插电后继续。")
+    }
+
+    var autoActiveTitle: String { t("Auto-Optimal Protection Active", "오토 수명 최적화 적용 중", "自動最適保護が有効", "自动寿命优化已启用") }
+    var autoBulletSailing: String { t("70–80% Sailing window (avoids high voltage & micro-cycles)", "70–80% 사이만 사용 (고전압·잦은 재충전 방지)", "70–80%で維持（高電圧と微小再充電を防止）", "70–80% 区间运行（减少高压与频繁微循环）") }
+    func autoBulletThermal(_ pause: String, _ resume: String) -> String {
+        t("Heat Guard: pauses at \(pause), resumes at \(resume)",
+          "\(pause) 이상이면 충전을 멈추고 \(resume)에서 재개",
+          "\(pause)以上で充電一時停止、\(resume)で再開",
+          "达到 \(pause) 暂停充电，降至 \(resume) 自动恢复")
+    }
+    var autoBulletCal: String { t("30-day calibration reminder", "30일마다 보정 권장", "30日ごとにキャリブ推奨", "每30天建议校准一次") }
+
+    var manualTitle: String { t("Manual Settings", "수동 세부 설정", "手動詳細設定", "手动详细设置") }
+    var resetOptimal: String { t("Reset to Auto", "오토 최적값 복원", "推奨値へ戻す", "恢复推荐值") }
+    var helpResetOptimal: String { t("Restores 80% limit, 70% Sailing, and 36°C/33°C Heat Guard defaults.", "충전 상한 80%, Sailing 70%, 발열 보호 36°C/33°C 기본값으로 되돌립니다.", "上限80%・Sailing 70%・発熱保護36°C/33°Cの標準値へ戻します。", "恢复80%上限、70% Sailing与36°C/33°C过热保护默认值。") }
+
+    var quickDesk60: String { t("Desk 60%", "거치 60%", "据置 60%", "常驻 60%") }
+    var quickRec80: String { t("Rec 80%", "추천 80%", "推奨 80%", "推荐 80%") }
+    var quickBal90: String { t("Bal 90%", "균형 90%", "余裕 90%", "均衡 90%") }
+    var helpQuick60: String { t("Best for desk-bound plugged-in use (50–60%).", "충전기를 거의 꽂아 두는 데스크톱·상시 거치에 가장 유리합니다(50–60%).", "常時電源接続のデスク利用に最適です（50–60%）。", "最适合长期插电桌面使用（50–60%）。") }
+    var helpQuick80: String { t("Best balance of longevity and everyday battery life (70–80%).", "일상 사용과 배터리 수명 보호의 가장 균형 잡힌 권장 구간입니다(70–80%).", "寿命と実用性のバランスが最も良い推奨範囲です（70–80%）。", "兼顾电池寿命与日常续航的最佳推荐区间（70–80%）。") }
+    var helpQuick90: String { t("Extra mobility buffer when frequently on the go (80–90%).", "외출이 잦아 여유 잔량이 필요할 때 적합합니다(80–90%).", "外出が多く余裕残量が必要な場合に適しています（80–90%）。", "适合频繁外出需要更高续航余量的场景（80–90%）。") }
+    var helpQuick100: String { t("Removes the charge cap and charges to 100%.", "충전 제한을 해제하고 100%까지 충전합니다.", "上限を解除し100%まで充電します。", "取消充电上限，正常充至100%。") }
+
+    var upperLimitLabel: String { t("Upper Limit", "충전 상한", "充電上限", "充电上限") }
+    var helpUpperLimit: String { t("Stops charging at this level and runs the Mac from the adapter.", "배터리가 이 잔량에 도달하면 충전을 멈추고 어댑터 전원으로 직결 구동합니다.", "この残量で充電を止め、アダプタ電源のみで駆動します。", "电量达到此值时停止充电，改由电源适配器直供。") }
+    var helpSliderCommit: String { t("Applied when you release the slider.", "드래그 후 손을 떼면 적용됩니다.", "ドラッグを離すと適用されます。", "拖动松手后生效。") }
+    var calLocksSlider: String { t("Upper limit cannot be changed during calibration.", "보정이 진행되는 동안에는 충전 상한을 바꿀 수 없습니다.", "キャリブレーション中は充電上限を変更できません。", "校准进行期间无法修改充电上限。") }
+    var lowLimitRefused: String { t("macOS refused limits below 80%; holding at 80% and retrying in 1 hour.", "macOS가 80% 미만을 받아들이지 않아 80%로 유지하고 있습니다. 한 시간 뒤 다시 시도합니다.", "macOSが80%未満を拒否したため80%で維持し、1時間後に再試行します。", "macOS拒绝低于80%的限制，当前保持80%并在1小时后重试。") }
+
+    var sailingToggle: String { t("Sailing Mode (buffer before refilling)", "Sailing (하한까지 쓴 뒤 다시 충전)", "Sailing（下限まで待って再充電）", "Sailing模式（降至下限后再充）") }
+    var helpSailing: String { t("Lets charge drift down to the lower bound before refilling to prevent constant micro-cycles.", "상한 도달 후 1%만 줄어도 바로 재충전하는 미세 사이클을 막기 위해, 하한까지 떨어질 때만 다시 충전합니다.", "上限到達後に1%減るたび再充電する微小サイクルを防ぎ、下限まで落ちてから再充電します。", "达到上限后允许电量自然下降至下限再补电，避免频繁微循环。") }
+    var sailingLower: String { t("Sailing Lower Bound", "Sailing 하한", "Sailing下限", "Sailing下限") }
+    var helpSailingLower: String { t("Charging resumes once battery drops to or below this percentage.", "이 잔량 이하로 내려가면 충전 상한까지 다시 충전합니다.", "この残量以下になると上限まで再充電します。", "电量降至此值或以下时将重新充至上限。") }
+
+    var thermalToggle: String { t("Heat Protection (pause when hot)", "발열 보호 (뜨거우면 충전 멈춤)", "発熱保護（高温時に充電停止）", "过热保护（高温暂停充电）") }
+    var helpThermal: String { t("Pauses charging when battery temperature exceeds your threshold to prevent thermal wear.", "고온에서 충전하면 리튬이온 배터리 열화가 빨라집니다. 기준 온도 이상이면 충전을 잠시 멈춥니다.", "高温での充電は劣化を早めるため、基準温度を超えると充電を一時停止します。", "高温充电会加速电池老化，超过阈值时自动暂停充电。") }
+    var thermalPause: String { t("Pause Temperature", "충전 멈춤 온도", "停止温度", "暂停温度") }
+    var thermalResume: String { t("Resume Temperature", "충전 재개 온도", "再開温度", "恢复温度") }
+    var helpThermalPause: String { t("Pauses charging when battery reaches or exceeds this temperature.", "배터리 온도가 이 값 이상이면 충전을 일시 정지합니다.", "この温度以上になると充電を一時停止します。", "电池达到或超过此温度时暂停充电。") }
+    var helpThermalResume: String { t("Resumes charging once battery cools to or below this temperature.", "충전이 멈춘 뒤 배터리가 이 온도 이하로 식으면 충전을 다시 시작합니다.", "この温度以下まで冷えると充電を再開します。", "电池冷却至该温度或以下时恢复充电。") }
+
+    // Power Flow
+    var powerFlowTitle: String { t("Power Flow", "전력 흐름", "電力フロー", "功率流向") }
+    var pwInstant: String { t("Live", "실시간", "現在", "实时") }
+    var pw5m: String { t("5m", "5분", "5分", "5分") }
+    var pw15m: String { t("15m", "15분", "15分", "15分") }
+    var pw30m: String { t("30m", "30분", "30分", "30分") }
+    var helpPowerWindow: String { t("Smooths power spikes using 5/15/30-minute rolling averages.", "순간 전력 출렁임을 줄여 최근 5·15·30분 평균 소비 전력과 예상 사용 시간을 봅니다.", "瞬間的な変動を抑え、5・15・30分平均の消費電力と推定残り時間を表示します。", "使用5/15/30分钟滑动平均平滑功耗波动并估算续航。") }
+    var nodeCharger: String { t("Charger", "충전기", "充電器", "充电器") }
+    var nodeMac: String { t("Mac", "맥", "Mac", "Mac") }
+    var nodeCharging: String { t("Charging", "충전", "充電", "充电") }
+    var nodeBattery: String { t("Battery", "배터리", "バッテリー", "电池") }
+    var helpNodeCharger: String { t("Live power supplied by the charger (W).", "어댑터에서 맥으로 실제 유입되는 전력(W)입니다.", "充電器からMacへ供給中の電力(W)です。", "充电器实际输入至Mac的功率(W)。") }
+    var helpNodeMac: String { t("Total power consumed by Mac components (W).", "CPU·GPU·화면 등 맥 시스템 전체가 소비하는 전력(W)입니다.", "CPU・GPU・画面などMac全体が消費中の電力(W)です。", "Mac整机当前消耗的功率(W)。") }
+    var helpNodeBattery: String { t("Power entering (→) or leaving (←) the battery (W).", "배터리로 충전되거나(→) 배터리에서 소모되는(←) 전력(W)입니다.", "バッテリーへ充電(→)または放電(←)されている電力(W)です。", "充入(→)或流出(←)电池的功率(W)。") }
+    func avgRemainingNote(_ win: String, _ dur: String) -> String {
+        t("Est. battery life (\(win) avg): ~\(dur)",
+          "\(win) 평균 소비 기준 예상 사용 시간: 약 \(dur)",
+          "\(win)平均消費ベース推定残り時間: 約\(dur)",
+          "按\(win)平均功耗估算续航：约\(dur)")
+    }
+
+    // Charts
+    var historyTitle: String { t("History", "기록", "履歴", "记录") }
+    var metricCharge: String { t("Charge", "잔량", "残量", "电量") }
+    var metricTemp: String { t("Temp", "온도", "温度", "温度") }
+    var metricPower: String { t("Power", "전력", "電力", "功率") }
+    var metricHealth: String { t("Health", "수명", "容量", "健康") }
+    var range24h: String { t("24h", "24시간", "24時間", "24小时") }
+    var range7d: String { t("7d", "7일", "7日", "7天") }
+    var axisDate: String { t("Date", "날짜", "日付", "日期") }
+    var axisZero: String { t("Zero", "기준", "基準", "基准") }
+    var axisBaseline: String { t("Baseline", "바닥", "基準", "基线") }
+    var helpChartMetric: String { t("Switch between 7-day charge/temp/power logs and long-term daily health trends.", "최근 7일 잔량·온도·전력 추이 또는 일별 배터리 수명 장기 추이를 전환해 봅니다.", "直近7日の残量・温度・電力推移と長期的な最大容量推移を切り替えます。", "在7天电量/温度/功率曲线与长期每日健康趋势之间切换。") }
+    var helpExportCSV: String { t("Export battery history to CSV", "배터리 기록 CSV 내보내기", "バッテリー履歴をCSV出力", "导出电池记录为CSV") }
+    var historyCollecting: String { t("Samples every 5 minutes while running. Chart appears shortly.", "앱을 켜 두면 5분마다 기록합니다. 조금 뒤에 그래프가 나타납니다.", "起動中5分ごとに記録します。間もなくグラフが表示されます。", "运行期间每5分钟记录一次，稍后将显示图表。") }
+    var tempCollecting: String { t("Chart appears once valid temperature samples accumulate.", "유효한 온도 기록이 쌓이면 그래프가 나타납니다.", "有効な温度データが蓄積するとグラフが表示されます。", "收集到有效温度样本后将显示图表。") }
+    var healthEmpty: String { t("Daily health, capacity, and cycle snapshots are recorded once per day.", "일별 배터리 수명·용량·사이클 추이가 하루에 한 번씩 누적 기록됩니다.", "日次の最大容量・サイクル履歴が1日1回記録されます。", "每天记录一次电池健康度、容量与循环次数。") }
+    var healthNeeds2Days: String { t("Trend chart appears once 2+ days of records exist.", "2일 이상 기록이 쌓이면 수명 추이 그래프가 표시됩니다.", "2日以上の履歴が貯まると推移グラフが表示されます。", "累计2天以上记录后将显示健康趋势图。") }
+    func healthSummaryLeft(_ days: Int, _ c1: Int, _ c2: Int) -> String {
+        t("\(days)d logged · cycles \(c1)→\(c2)", "\(days)일 기록 · 사이클 \(c1)→\(c2)회", "\(days)日記録・サイクル \(c1)→\(c2)回", "已记录\(days)天 · 循环 \(c1)→\(c2)次")
+    }
+    func healthSummaryRight(_ h: Double, _ mah: Int) -> String {
+        let v = String(format: "%.1f%%", h)
+        return t("Now \(v) (\(mah) mAh)", "현재 \(v) (\(mah) mAh)", "現在 \(v) (\(mah) mAh)", "当前 \(v) (\(mah) mAh)")
+    }
+
+    // Energy Apps
+    var energyTitle: String { t("Energy Impact Apps", "전력을 많이 쓰는 앱", "高消費電力アプリ", "高耗电应用") }
+    var helpEnergyThreshold: String { t("Minimum impact threshold: Low (5+), Med (15+), High (30+).", "에너지 영향 표시 기준입니다. 낮음(5+)은 더 많은 앱을, 높음(30+)은 전력 소모가 큰 앱만 보여줍니다.", "表示しきい値：低(5+)・標準(15+)・高(30+)。", "能量影响筛选阈值：低(5+)、中(15+)、高(30+)。") }
+    var helpRefreshEnergy: String { t("Measure now", "지금 다시 측정", "今すぐ再計測", "立即刷新检测") }
+    var includeBgProcesses: String { t("Include background processes", "백그라운드 프로세스 포함", "バックグラウンド処理を含める", "包含后台进程") }
+    var helpIncludeBg: String { t("Also lists non-.app system daemons and CLI tools.", "일반 앱(.app) 외에 시스템 데몬이나 CLI 도구 같은 백그라운드 프로세스도 목록에 포함합니다.", "通常アプリ(.app)以外にシステムデーモンやCLIも表示します。", "同时显示非.app的系统守护进程与命令行工具。") }
+    var energyNote: String { t("Relative energy impact score, similar to Activity Monitor.", "숫자는 활성 상태 보기의 '에너지 영향'과 같은 종류의 상대 값입니다.", "アクティビティモニタの「エネルギー影響」と同様の相対値です。", "数值与“活动监视器”中的能量影响含义相同。") }
+    var energyMeasuring: String { t("Measuring...", "측정하는 중입니다.", "計測中です...", "正在检测...") }
+    func energyNone(_ level: String) -> String { t("No apps above the \(level) threshold.", "기준(\(level))을 넘는 앱이 없습니다.", "基準（\(level)）を超えるアプリはありません。", "暂无超过\(level)阈值的高耗电应用。") }
+
+    // Details
+    var detailsTitle: String { t("Battery & Charger Info", "배터리·충전기 정보", "バッテリー・充電器情報", "电池与充电器信息") }
+    var rowHardwarePct: String { t("Hardware Charge", "하드웨어 잔량", "ハードウェア残量", "硬件电量") }
+    var rowOfficialCap: String { t("Official Capacity", "공식 용량 (수명)", "公称最大容量", "系统最大容量") }
+    var rowRawCap: String { t("Raw BMS Capacity", "실측 원시 용량", "実測生容量", "原始BMS容量") }
+    var rowVoltAmp: String { t("Voltage · Current", "전압 · 전류", "電圧・電流", "电压 · 电流") }
+    var rowCycleRating: String { t("Cycle Count", "사이클 수명", "充放電サイクル", "循环寿命") }
+    var rowPeakTemp: String { t("Peak Battery Temp", "배터리 최고 온도", "バッテリー最高温度", "电池历史最高温") }
+    var rowRecordedTemp: String { t("Recorded Temp Range", "기록 온도 범위", "記録温度範囲", "记录温度范围") }
+    var rowPackVoltage: String { t("Pack Voltage Range", "팩 전압 범위", "パック電圧範囲", "电池组电压范围") }
+    var rowLastFull: String { t("Last Full Charge", "마지막 완전 충전", "最終満充電", "上次充满") }
+    var rowLastCal: String { t("Last Calibration", "마지막 보정", "最終キャリブ", "上次校准") }
+    var rowNextCal: String { t("Next Recommended", "다음 권장 보정", "次回推奨日", "下次建议校准") }
+    var rowCharger: String { t("Charger", "충전기", "充電器", "充电器") }
+    var rowSupply: String { t("Rated Output", "공급", "定格出力", "额定输出") }
+    var rowFirmware: String { t("Charger Firmware", "충전기 펌웨어", "充電器ファームウェア", "充电器固件") }
+    var noRecord: String { t("None", "기록 없음", "記録なし", "无记录") }
+    func appRecorded(_ lo: String, _ hi: String) -> String { t(" (app \(lo)–\(hi))", " (앱 기록 \(lo)–\(hi))", "（アプリ記録 \(lo)–\(hi)）", "（应用记录 \(lo)–\(hi)）") }
+    var helpRawCap: String { t("Uncorrected battery gauge max capacity. Large drift from official capacity suggests calibrating.", "배터리 게이지의 비보정 최대 용량입니다. 공식 용량과 차이가 크면 보정을 권장합니다.", "補正前の最大容量です。公称値と差が大きい場合はキャリブを推奨します。", "电池计量芯片的未平滑最大容量，与系统值差异较大时建议校准。") }
+    var helpVoltAmp: String { t("Live battery pack voltage (V) and charge (+)/discharge (-) current (A).", "현재 배터리 팩 전압(V)과 충전(+)/방전(-) 전류(A)입니다.", "現在のバッテリー電圧(V)と充電(+)/放電(-)電流(A)です。", "当前电池组电压(V)与充电(+)/放电(-)电流(A)。") }
+    var helpPeakTemp: String { t("Lifetime peak temperature recorded by the battery pack.", "배터리 칩이 출고 이후 기록한 역대 최고 온도입니다.", "出荷以降にバッテリーチップが記録した最高温度です。", "电池出厂以来芯片记录的历史最高温度。") }
+    var helpPackVoltage: String { t("Lifetime minimum–maximum pack voltage observed.", "배터리 출고 이후 관측된 최저–최고 전압 범위입니다.", "出荷以降に記録された最小〜最大パック電圧です。", "电池出厂以来记录的最低至最高电压范围。") }
+
+    // MARK: - Awake Tab
+
+    var manualAwakeTitle: String { t("Manual Sleep Prevention", "직접 절전 방지", "手動スリープ防止", "手动防休眠") }
+    var helpManualAwake: String { t("Clicking a button keeps CPU & network awake even with the lid closed while letting the screen turn off.", "버튼을 누르면 화면은 꺼지고 덮개를 닫아도 CPU·네트워크 작업이 계속 실행됩니다.", "ボタンを押すと画面は消灯したまま、蓋を閉じてもCPU・通信を維持します。", "点击后屏幕照常熄灭，合盖也可保持CPU与网络持续运行。") }
+    func untilTime(_ time: String) -> String { t("Until \(time)", "\(time)까지", "\(time)まで", "至 \(time)") }
+    var indefiniteOn: String { t("Indefinite", "계속 켜짐", "無期限ON", "持续开启") }
+    var stopAwake: String { t("Turn Off Sleep Prevention", "절전 방지 끄기", "スリープ防止を停止", "关闭防休眠") }
+    var helpStopAwake: String { t("Ends sleep prevention immediately and restores normal macOS sleep & lid behavior.", "절전 방지를 즉시 종료하고 macOS 기본 절전·덮개 동작으로 되돌립니다.", "スリープ防止を直ちに終了し、通常のスリープ・蓋動作へ戻します。", "立即停止防休眠并恢复macOS默认休眠与合盖行为。") }
+    func keepForHours(_ h: Int) -> String { t("Keep \(h)h", "\(h)시간 유지", "\(h)時間維持", "保持 \(h)小时") }
+    var keepIndefinitely: String { t("Keep On", "계속 유지", "無期限維持", "持续保持") }
+    var helpKeepHours: String { t("Prevents sleep (including closed lid) for the chosen hours. Display still turns off.", "정한 시간 동안 덮개를 닫아도 잠들지 않습니다. 화면은 평소처럼 꺼집니다.", "指定時間、蓋を閉じてもスリープしません。画面は通常通り消灯します。", "在设定时长内合盖也不休眠，屏幕照常熄灭。") }
+    var helpKeepIndef: String { t("Prevents sleep (including closed lid) until stopped or app quits.", "직접 끌 때까지 덮개를 닫아도 잠들지 않습니다. 앱을 종료하면 원래대로 돌아갑니다.", "手動停止またはアプリ終了まで蓋を閉じてもスリープしません。", "合盖也不休眠，直至手动关闭或退出应用。") }
+
+    var safetyAutoStopToggle: String { t("Auto-stop on overheat or low battery", "과열·저배터리 시 자동 해제", "過熱・低残量で自動解除", "过热或低电量时自动停止") }
+    var helpSafetyAutoStop: String { t("Default ON: stops sleep prevention automatically if Mac overheats or battery drops below threshold. Uncheck to keep running no matter what (do not store in a bag).", "기본 켜짐: 맥이 과열되거나 배터리가 기준 이하로 떨어지면 자동으로 절전 방지를 끕니다. 체크를 해제하면 과열·저배터리 상황에서도 끝까지 유지합니다.", "標準ON：過熱や低残量時に自動停止します。OFFにすると過熱・残量切れまで強制維持します（バッグ収納厳禁）。", "默认开启：过热或低于设定电量时自动解除。取消勾选则会一直运行到底（切勿装包）。") }
+    var lowBatteryLimitPicker: String { t("Battery cutoff", "배터리 기준", "残量基準", "电量阈值") }
+    func percentOrLess(_ p: Int) -> String { t("≤ \(p)%", "\(p)% 이하", "\(p)%以下", "≤ \(p)%") }
+    var ignoreLowBattery: String { t("Ignore low battery", "저배터리 무시", "低残量を無視", "忽略低电量") }
+    var helpLowBatteryCutoff: String { t("Stops sleep prevention on battery at or below this level.", "배터리 사용 중 이 잔량 이하가 되면 절전 방지를 자동으로 끕니다.", "バッテリー駆動時にこの残量以下になると自動停止します。", "使用电池且电量降至此阈值以下时自动停止防休眠。") }
+    var stopWhenUnplugged: String { t("Stop on unplug", "충전기 빠지면 끄기", "電源切断で停止", "拔电即停") }
+    var helpStopUnplugged: String { t("Ends sleep prevention immediately when the charger is disconnected.", "전원 어댑터가 분리되면 즉시 절전 방지를 종료합니다.", "電源アダプタが外れると即座にスリープ防止を解除します。", "断开电源适配器时立即停止防休眠。") }
+    var safetyOffWarning: String { t("Safety cutoff is OFF: stays awake through overheating and battery drain. Avoid placing in a closed bag.", "안전 해제 꺼짐: 과열되거나 배터리가 바닥날 때까지 끝까지 동작합니다. 가방 보관을 피하세요.", "安全解除OFF：過熱や残量ゼロまで動作し続けます。バッグへの収納は避けてください。", "安全停止已关闭：过热或电量耗尽前都将持续运行，请勿装入包中。") }
+
+    var agentAwakeTitle: String { t("Coding Agent Auto-Awake", "코딩 에이전트 자동 절전 방지", "コーディングエージェント自動防止", "编程代理自动防休眠") }
+    var helpAgentAwake: String { t("Prevents sleep only while supported coding agents are actively running a prompt.", "지원 코딩 에이전트가 실제로 응답을 생성하거나 명령을 실행하는 동안에만 절전을 막습니다.", "対応エージェントが実際にプロンプトを実行中の間だけスリープを防ぎます。", "仅在支持的编程代理实际执行任务期间防止休眠。") }
+    var awakeActive: String { t("Awake Active", "절전 방지 활성", "防止中", "防休眠生效") }
+    var awakeIdle: String { t("Idle", "대기 중", "待機中", "待机中") }
+    var agentAwakeToggle: String { t("Prevent sleep while a prompt runs", "프롬프트 실행 중 자동 절전 방지", "プロンプト実行中に自動防止", "运行任务期间自动防休眠") }
+    var agentAwakeSub: String { t("Ignores idle open apps; screen turns off normally.", "켜 두기만 한 상태는 제외하고, 화면은 평소처럼 꺼집니다.", "起動中の待機状態は除外し、画面は通常通り消灯します。", "仅打开未运行不触发；屏幕照常熄灭。") }
+    var helpAgentPrivacy: String { t("Reads only turn start/end markers on disk; never reads or stores conversation content.", "대화 내용은 읽지 않고 각 에이전트의 실행 상태 표시만 감지합니다.", "会話内容は読まず、ディスク上の実行開始・終了マーカーのみ検知します。", "仅检测磁盘上的运行状态标记，不读取或保存对话内容。") }
+    var helpAgentChips: String { t("Highlighted green while an agent is actively running a prompt.", "초록색으로 켜진 에이전트가 현재 작업을 실행 중입니다.", "緑色で点灯しているエージェントが現在実行中です。", "绿色高亮表示该代理当前正在执行任务。") }
+    var agentCoversLid: String { t("Keep awake with lid closed while working", "에이전트 작업 중 덮개를 닫아도 유지", "作業中は蓋を閉じても維持", "代理运行时合盖也保持唤醒") }
+    var helpAgentCoversLid: String { t("Allows coding agents to finish even when the lid is closed.", "코딩 에이전트가 자동으로 절전을 막는 동안 덮개를 닫아도 작업이 멈추지 않게 합니다.", "エージェント稼働中に蓋を閉じても処理が止まらないようにします。", "允许编程代理自动防休眠期间合盖继续运行。") }
+    var agentSafetyOffNote: String { t("Note: overheat/low-battery safety cutoff is disabled above, so agent auto-awake will not stop automatically either.", "주의: 위에서 과열·저배터리 자동 해제가 꺼져 있어 에이전트 작업 중에도 자동 중단되지 않습니다.", "注意：上で過熱・低残量自動解除がOFFのため、エージェント稼働中も自動停止しません。", "注意：上方已关闭过热/低电量自动停止，代理运行时也不会自动中断。") }
+
+    var extraActionsTitle: String { t("Extra Actions", "추가 동작", "追加動作", "附加行为") }
+    var optAwakeUntilLimit: String { t("Prevent sleep until charge limit reached", "충전이 제한에 닿을 때까지 잠들지 않기", "充電上限までスリープ防止", "充至上限前防止休眠") }
+    var optAwakeDischarging: String { t("Prevent sleep while discharging / calibrating", "방전·보정 중 잠들지 않기", "放電・キャリブ中はスリープ防止", "放电/校准期间防止休眠") }
+    var optClamshellDischarge: String { t("Allow clamshell (lid closed) discharge", "방전·보정 중 덮개 닫힘(클램쉘) 허용", "放電・キャリブ中のクラムシェル許可", "允许合盖（桌面模式）放电/校准") }
+    var optLockOnLid: String { t("Lock screen when closing lid while awake", "깨어 있는 채 덮개를 닫으면 화면 잠그기", "スリープ防止中に蓋を閉じたらロック", "防休眠期间合盖立即锁屏") }
+    var optMuteDisplaySleep: String { t("Mute audio while display is off", "화면이 꺼지면 소리 끄기", "画面消灯中は消音", "熄屏时自动静音") }
+    var helpOptAwakeLimit: String { t("Prevents idle sleep from delaying charging before reaching your cap.", "충전 중 잠자기로 들어가 충전이 늦어지거나 중단되는 것을 막습니다.", "充電中のスリープによる充電遅延・中断を防ぎます。", "防止充至上限前因休眠导致充电变慢或中断。") }
+    var helpOptAwakeDischarge: String { t("Keeps the Mac awake until manual discharge or calibration finishes.", "직접 시작한 방전이나 배터리 보정이 끝날 때까지 유휴 절전을 막습니다.", "手動放電やキャリブレーション完了までアイドルスリープを防ぎます。", "手动放电或校准完成前保持系统唤醒。") }
+    var helpOptClamshell: String { t("Keeps discharge & calibration running even with the lid closed on an external display.", "덮개를 닫고 외부 모니터를 쓰는 상태에서도 방전·보정이 끊기지 않게 합니다.", "外部モニター接続で蓋を閉じた状態でも放電・キャリブを継続します。", "连接外接显示器合盖使用时也能持续放电与校准。") }
+    var helpOptLockLid: String { t("Locks the screen immediately when you close the lid during sleep prevention.", "절전 방지 중 덮개를 닫아 자리를 비울 때 화면을 즉시 잠급니다.", "スリープ防止中に蓋を閉じて離席する際、即座に画面ロックします。", "防休眠期间合盖离开时立即锁屏保护隐私。") }
+    var helpOptMute: String { t("Mutes system audio when the display sleeps and restores it on wake.", "화면이 꺼져 있는 동안 알림음·소리를 음소거하고, 화면이 켜지면 원래대로 복원합니다.", "画面消灯中はシステム音を消音し、点灯時に元へ戻します。", "熄屏期间自动静音，亮屏后自动恢复。") }
+
+    // MARK: - Automation Tab
+
+    var scheduleTitle: String { t("Schedules", "예약", "スケジュール", "定时任务") }
+    var templatesLabel: String { t("Templates", "템플릿", "テンプレート", "模板") }
+    var helpTemplates: String { t("Add common commute, overnight, or calibration schedules in one click.", "자주 쓰는 출근·야간·보정 예약을 한 번에 추가합니다.", "定番の通勤前・夜間・キャリブ予定をワンクリック追加します。", "一键添加常用通勤、夜间或校准定时任务。") }
+    var tplCommuteTopUp: String { t("Weekday Top Up (Mon–Fri 07:00)", "출근 전 Top Up (평일 07:00)", "平日出勤前 Top Up (月〜金 07:00)", "工作日出行前 Top Up（周一至五 07:00）") }
+    var tplNight80: String { t("Overnight 80% Limit (Daily 23:00)", "야간 80% 수명 보호 (매일 23:00)", "夜間80%保護 (毎日 23:00)", "夜间80%保护（每日 23:00）") }
+    var tplSundayCal: String { t("Weekend Calibration (Sun 10:00)", "주말 배터리 보정 (일 10:00)", "週末キャリブ (日 10:00)", "周末电池校准（周日 10:00）") }
+    var tplWorkHighPower: String { t("Workday High Power (Mon–Fri 09:00)", "작업 시간 고성능 (평일 09:00)", "平日高出力モード (月〜金 09:00)", "工作时段高功率（周一至五 09:00）") }
+
+    var cancel: String { t("Cancel", "취소", "キャンセル", "取消") }
+    var add: String { t("Add", "추가", "追加", "添加") }
+    var save: String { t("Save", "저장", "保存", "保存") }
+    var updateDone: String { t("Update", "수정 완료", "更新", "完成修改") }
+    var scheduleEmptyNote: String { t("Automatically run charge limits, Top Up, awake sessions, or power mode changes on selected days and times.", "정한 요일과 시각에 충전 제한, Top Up, 절전 방지, 전원 모드 전환 등을 자동으로 실행합니다.", "指定曜日・時刻に充電制限、Top Up、スリープ防止、電源モード切替を自動実行します。", "在指定星期和时间自动切换充电上限、Top Up、防休眠或电源模式。") }
+    var scheduleGraceNote: String { t("Requires the app to be running. Rules missed during sleep run if the Mac wakes within 30 minutes.", "앱이 켜져 있어야 실행됩니다. 맥이 잠들어 놓친 예약은 30분 안에 깨어나면 실행합니다.", "アプリ起動中に実行されます。スリープで逃した予約も30分以内の復帰なら実行します。", "需保持应用运行；休眠错过的任务若在30分钟内唤醒仍会补执行。") }
+
+    var actionLabel: String { t("Action", "동작", "動作", "动作") }
+    var kindSetLimit: String { t("Set Charge Limit", "충전 제한 설정", "充電上限を設定", "设置充电上限") }
+    var kindAutoOptimal: String { t("Auto-Optimal Mode", "오토 수명 최적화", "自動最適モード", "自动寿命优化") }
+    var kindTopUp: String { t("Top Up (100%)", "Top Up (100%)", "Top Up (100%)", "Top Up (100%)") }
+    var kindNormalCharging: String { t("Resume Normal Charging", "평소 충전으로 돌아가기", "通常充電へ戻す", "恢复正常充电") }
+    var kindPauseCharging: String { t("Pause Charging", "충전 일시정지", "充電一時停止", "暂停充电") }
+    var kindDischarge: String { t("Discharge to Level", "정한 잔량까지 방전", "指定残量まで放電", "放电至指定电量") }
+    var kindCalibrate: String { t("Start Calibration", "보정 시작", "キャリブ開始", "开始校准") }
+    var kindPowerMode: String { t("Change Power Mode", "전원 모드 변경", "電源モード変更", "切换电源模式") }
+    var kindSailing: String { t("Toggle Sailing", "Sailing 전환", "Sailing切替", "切换 Sailing") }
+    var kindKeepAwake: String { t("Start Sleep Prevention", "절전 방지 시작", "スリープ防止開始", "开始防休眠") }
+    var kindAllowSleep: String { t("Stop Sleep Prevention", "절전 방지 끄기", "スリープ防止停止", "停止防休眠") }
+    var timeLabel: String { t("Time", "시각", "時刻", "时间") }
+    var onceNote: String { t("Leave all days unselected to run once.", "요일을 고르지 않으면 한 번만 실행합니다.", "曜日未選択の場合は1回のみ実行します。", "不选星期则仅执行一次。") }
+    func limitValue(_ p: Int) -> String { t("Limit: \(p)%", "상한: \(p)%", "上限: \(p)%", "上限：\(p)%") }
+    func targetValue(_ p: Int) -> String { t("Target: \(p)%", "목표: \(p)%", "目標: \(p)%", "目标：\(p)%") }
+    var durationLabel: String { t("Duration", "유지 시간", "時間", "时长") }
+    var indefiniteLabel: String { t("Indefinite", "계속", "無期限", "持续") }
+    var modeLabel: String { t("Mode", "모드", "モード", "模式") }
+    var sailingOnLabel: String { t("Enable Sailing", "Sailing 켜기", "Sailingを有効", "开启 Sailing") }
+
+    var dayNames: [String] {
+        switch lang {
+        case .english: return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        case .korean: return ["일", "월", "화", "수", "목", "금", "토"]
+        case .japanese: return ["日", "月", "火", "水", "木", "金", "土"]
+        case .chinese: return ["日", "一", "二", "三", "四", "五", "六"]
+        }
+    }
+
+    func daysSummary(_ days: Set<Int>) -> String {
+        switch days {
+        case []: return t("Once", "한 번", "1回", "单次")
+        case Set(1...7): return t("Daily", "매일", "毎日", "每天")
+        case Set(2...6): return t("Weekdays", "평일", "平日", "工作日")
+        case [1, 7]: return t("Weekends", "주말", "週末", "周末")
+        default: return days.sorted().map { dayNames[$0 - 1] }.joined(separator: "·")
+        }
+    }
+
+    var today: String { t("Today", "오늘", "今日", "今天") }
+    var tomorrow: String { t("Tomorrow", "내일", "明日", "明天") }
+    func nextRun(_ rel: String, _ time: String) -> String { t("Next: \(rel) \(time)", "다음: \(rel) \(time)", "次回: \(rel) \(time)", "下次：\(rel) \(time)") }
+    var helpEditRule: String { t("Edit schedule", "예약 수정", "スケジュール編集", "编辑定时任务") }
+    var helpDeleteRule: String { t("Delete schedule", "예약 삭제", "スケジュール削除", "删除定时任务") }
+
+    var powerModeSectionTitle: String { t("Power Mode Control", "전원 모드 제어", "電源モード制御", "电源模式控制") }
+    func currentPowerMode(_ title: String) -> String { t("Now: \(title)", "현재: \(title)", "現在: \(title)", "当前：\(title)") }
+    var helpPMAuto: String { t("Lets macOS balance performance and efficiency automatically.", "macOS가 작업 부하에 맞춰 전력과 성능을 자동 조절합니다.", "macOSが負荷に応じて電力と性能を自動調整します。", "由macOS根据负载自动平衡性能与能效。") }
+    var helpPMLow: String { t("Reduces CPU and display power to save battery and cut heat.", "CPU·화면 전력을 아껴 배터리 사용 시간을 늘리고 발열을 낮춥니다.", "CPU・画面の電力を抑え、駆動時間延長と発熱低減を図ります。", "降低CPU与屏幕功耗以延长续航并减少发热。") }
+    var helpPMHigh: String { t("Maximizes cooling and sustained performance on supported MacBook Pros.", "팬 속도와 전력을 최대로 풀어 고부하 작업 성능을 극대화합니다(지원 모델).", "対応MacBook Proで冷却と性能を最大化します。", "在支持的MacBook Pro上释放最大散热与持续性能。") }
+
+    var lowPowerAutoLabel: String { t("Auto Low Power", "저전력 자동 전환", "低電力の自動切替", "低电量自动切换") }
+    var lowPowerLevelLabel: String { t("Low Power threshold", "저전력 기준 잔량", "低電力しきい値", "低电量触发阈值") }
+    var highPowerAutoLabel: String { t("Auto High Power", "고성능 자동 전환", "高出力の自動切替", "高功率自动切换") }
+    var helpLowPowerAuto: String { t("Automatically toggles macOS Low Power Mode based on power source or charge.", "설정한 조건이 될 때 macOS 저전력 모드를 자동으로 켜거나 끕니다.", "条件に応じてmacOS低電力モードを自動切替します。", "按供电状态或电量自动切换macOS低电量模式。") }
+    var helpHighPowerAuto: String { t("Automatically enables macOS High Power Mode on adapter or always.", "충전기 연결 시 또는 항상 macOS 고성능 모드로 자동 전환합니다.", "電源接続時または常時、macOS高出力モードへ自動切替します。", "在插电时或始终自动开启macOS高功率模式。") }
+    var ruleUnmanaged: String { t("Off (Manual)", "관리 안 함", "自動管理なし", "不自动管理") }
+    var ruleAlways: String { t("Always", "항상", "常時", "始终") }
+    var ruleOnBattery: String { t("On Battery", "배터리 사용 중", "バッテリー駆動時", "使用电池时") }
+    var ruleOnAdapter: String { t("On Charger", "충전기 연결 중", "電源接続時", "连接充电器时") }
+    var ruleBelowLevel: String { t("Below Battery Level", "배터리가 낮을 때", "低残量時", "低于指定电量时") }
+    var powerModeNeedsHelper: String { t("Install the Helper in Settings to switch or automate Power Mode.", "확장 제어(Helper)를 설치하면 전원 모드를 직접 바꾸거나 자동 전환할 수 있습니다.", "設定タブでHelperをインストールすると電源モード制御が使えます。", "在设置中安装Helper后即可切换或自动管理电源模式。") }
+
+    var shortcutsTitle: String { t("Shortcuts (URL Scheme)", "단축어 연결 (URL)", "ショートカット連携 (URL)", "快捷指令联动 (URL)") }
+    var openShortcutsApp: String { t("Open Shortcuts", "단축어 앱 열기", "ショートカットを開く", "打开快捷指令") }
+    var helpOpenShortcuts: String { t("Opens Apple Shortcuts to build time, location, Wi-Fi, or charger automations.", "Apple 단축어 앱을 열어 시간·장소·Wi-Fi 자동화에 URL 열기 동작을 추가합니다.", "Appleショートカットを開き、場所・Wi-Fi・充電自動化のURL起動を設定できます。", "打开Apple快捷指令，搭配时间/地点/Wi-Fi自动化调用URL。") }
+    var shortcutsNote: String { t("Use 'Open URL' in Apple Shortcuts to trigger actions from location, Wi-Fi, Focus, or charger events.", "단축어 앱의 'URL 열기' 동작에 주소를 넣으면 장소·Wi-Fi·집중모드 자동화와 연동됩니다.", "ショートカットの「URLを開く」で場所・Wi-Fi・集中モード自動化と連携できます。", "在快捷指令中使用“打开URL”操作，即可与地点、Wi-Fi、专注模式联动。") }
+    func urlListTitle(_ count: Int) -> String { t("URL Actions (\(count))", "URL 주소 목록 (\(count)개)", "URL一覧 (\(count)件)", "URL 操作列表（\(count)项）") }
+    var copied: String { t("Copied", "복사됨", "コピー済", "已复制") }
+    var helpCopyURL: String { t("Click to copy this URL for Apple Shortcuts.", "클릭하면 단축어용 URL 주소를 복사합니다.", "クリックでショートカット用URLをコピーします。", "点击复制快捷指令专用URL。") }
+    var helpRunURL: String { t("Run this action now", "이 동작을 지금 바로 실행합니다.", "この動作を今すぐ実行します。", "立即执行此操作") }
+
+    // MARK: - Settings Tab
+
+    var helperTitle: String { t("Extended Control (Helper)", "확장 제어 (Helper)", "拡張制御 (Helper)", "扩展控制 (Helper)") }
+    var helpHelperTitle: String { t("Background service enabling 50–79% limits, Sailing, Heat Guard, discharge, calibration, MagSafe LED, and Power Mode.", "50–79% 제한, Sailing, 발열 보호, 일시정지, 방전, 보정, MagSafe LED, 전원 모드 전환을 담당하는 백그라운드 서비스입니다.", "50–79%上限、Sailing、発熱保護、一時停止、放電、キャリブ、MagSafe LED、電源モード制御を担うサービスです。", "负责50–79%上限、Sailing、过热保护、暂停、放电、校准、MagSafe指示灯和电源模式的后台服务。") }
+    var helperConnected: String { t("Connected", "연결됨", "接続中", "已连接") }
+    var helperOutdated: String { t("Update Needed", "업데이트 필요", "更新が必要", "需要更新") }
+    var helperNotInstalled: String { t("Not Installed", "설치 안 됨", "未インストール", "未安装") }
+    var helperNoteNative: String { t("80–100% limits work without Helper. Below 80%, Sailing, Heat Guard, discharge, calibration, and Power Mode require Helper.", "80–100% 제한은 Helper 없이 되며, 80% 미만·Sailing·발열 보호·방전·보정·전원 모드에는 Helper가 필요합니다.", "80–100%上限はHelper不要。80%未満・Sailing・発熱保護・放電・キャリブ・電源モードにはHelperが必要です。", "80–100%上限无需Helper；低于80%、Sailing、过热保护、放电、校准与电源模式需要Helper。") }
+    var helperNoteLegacy: String { t("The privileged Helper is required for charge control on this macOS.", "이 macOS에서 충전을 제어하려면 관리자 권한 Helper가 필요합니다.", "このmacOSで充電制御を行うには管理者権限Helperが必要です。", "当前macOS版本需要安装管理员Helper以控制充电。") }
+    var helperReinstall: String { t("Reinstall", "다시 설치", "再インストール", "重新安装") }
+    var helperInstall: String { t("Install Now", "바로 설치", "すぐインストール", "立即安装") }
+    var helperRemove: String { t("Remove", "제거", "削除", "卸载") }
+    var helpRemoveHelper: String { t("Safely removes Helper and restores macOS limit to 80%+ (5% step).", "Helper를 안전하게 제거하고 macOS 충전 제한을 시스템 설정에서 조절 가능한 80% 이상으로 복원합니다.", "Helperを安全に削除し、macOS充電上限を80%以上の5%刻みに復元します。", "安全卸载Helper，并将macOS充电上限恢复至80%以上（5%步进）。") }
+    var copyInstallCmd: String { t("Copy Install Command", "설치 명령 복사", "インストールコマンドをコピー", "复制安装命令") }
+    var copyUninstallCmd: String { t("Copy Remove Command", "제거 명령 복사", "削除コマンドをコピー", "复制卸载命令") }
+    var openMacBatterySettings: String { t("Open macOS Battery Settings", "macOS 배터리 설정 열기", "macOSバッテリー設定を開く", "打开macOS电池设置") }
+    var helpHelperMore: String { t("Copy Terminal commands or open macOS Battery Settings.", "터미널용 수동 명령을 복사하거나 macOS 시스템 설정 → 배터리를 엽니다.", "ターミナル用コマンドのコピーやmacOSバッテリー設定を開きます。", "复制终端手动命令或打开macOS系统电池设置。") }
+    var copiedInstallNote: String { t("Install command copied to clipboard.", "설치 명령을 클립보드에 복사했습니다.", "インストールコマンドをコピーしました。", "已复制安装命令到剪贴板。") }
+    var copiedUninstallNote: String { t("Remove command copied to clipboard.", "제거 명령을 클립보드에 복사했습니다.", "削除コマンドをコピーしました。", "已复制卸载命令到剪贴板。") }
+
+    var chargingExtraTitle: String { t("Charging Options", "충전 추가 설정", "充電追加設定", "充电高级设置") }
+    var ledSystem: String { t("macOS Default", "macOS 기본", "macOS標準", "macOS默认") }
+    var ledStatus: String { t("Match Status", "충전 상태 표시", "充電状態に連動", "跟随充电状态") }
+    var ledOff: String { t("Always Off", "항상 끄기", "常に消灯", "始终熄灭") }
+    var helpLED: String { t("Let macOS control MagSafe LED or sync orange (charging), green (holding), off (discharging).", "MagSafe 충전기 불빛을 macOS 기본값에 맡기거나 충전(주황)·유지(초록)·방전(꺼짐)에 맞춰 표시합니다.", "MagSafe LEDをmacOS任せにするか、充電(橙)・維持(緑)・放電(消灯)へ連動します。", "交由macOS控制MagSafe指示灯，或按充电(橙)/保持(绿)/放电(灭)联动。") }
+    var drainAboveLimit: String { t("Auto-drain down to limit when above it", "제한보다 높으면 제한까지 배터리 쓰기", "上限超なら上限までバッテリー消費", "高于上限时自动放至上限") }
+    var helpDrainAbove: String { t("Uses battery down to your limit even while plugged in when charge starts higher.", "현재 잔량이 설정한 충전 상한보다 높으면 충전기를 꽂아 두어도 상한까지 배터리를 먼저 사용합니다.", "残量が設定上限より高い場合、接続中でも上限までバッテリーを優先消費します。", "当前电量高于上限时，即使插电也优先消耗电池至上限。") }
+    var topUpAutoCancel: String { t("Top Up Auto-Reset", "Top Up 100% 자동 해제", "Top Up 自動解除", "Top Up 自动恢复") }
+    var topUpKeepUntilUnplug: String { t("Until unplugged", "충전기 분리 시까지 유지", "電源を外すまで維持", "拔掉电源前保持") }
+    func topUpAfterHours(_ h: Int) -> String { t("After \(h)h at 100%", "100% 도달 \(h)시간 후 복귀", "100%到達\(h)時間後に解除", "满电\(h)小时后恢复") }
+    var helpTopUpAutoCancel: String { t("Prevents leaving the battery at 100% all day if you forget to unplug after Top Up.", "외출용 Top Up으로 100%가 된 뒤 충전기를 빼지 않고 방치해도 지정 시간 후 원래 제한으로 자동 복귀합니다.", "Top Upで100%になった後、抜き忘れても指定時間後に元の制限へ戻します。", "防止Top Up充满100%后忘记拔电而长期高压闲置。") }
+    var afterMacOSCalLabel: String { t("After macOS Calibration", "macOS 자동 보정 후", "macOS自動補正後", "macOS自动校准后") }
+    var helpAfterMacOSCal: String { t("Choose whether to drain back to limit, hold, or continue full calibration after macOS charges to 100%.", "macOS가 잔량 측정을 위해 스스로 100%까지 충전한 뒤 제한으로 방전할지, 유지할지, 전체 보정을 이어갈지 정합니다.", "macOSが独自に100%まで補正充電した後の動作を選びます。", "选择macOS自行充至100%校准后的后续行为。") }
+    var pauseAsleep: String { t("Pause charging while asleep", "맥이 잠자는 동안 충전 멈추기", "スリープ中は充電を停止", "休眠时暂停充电") }
+    var helpPauseAsleep: String { t("Stops charging at current level when the Mac enters sleep.", "맥이 잠자기에 들어갈 때 현재 잔량에서 충전을 멈춰 밤사이 과충전을 막습니다.", "スリープ移行時の残量で充電を停止し、夜間の過充電を防ぎます。", "进入休眠时保持当前电量暂停充电。") }
+    var pauseWithoutApp: String { t("Pause charging while app is closed", "앱을 종료하면 충전 멈추기", "アプリ終了中は充電停止", "退出应用后暂停充电") }
+    var helpPauseNoApp: String { t("Helper prevents further charging while the menu bar app is quit.", "메뉴바 앱이 종료되어 있는 동안 Helper가 추가 충전을 막아 현재 잔량을 유지합니다.", "メニューバーアプリ終了中、Helperが追加充電を止めます。", "菜单栏应用退出期间由Helper阻止继续充电。") }
+    func autoCalToggle(_ days: Int) -> String { t("Auto-calibrate every \(days) days", "\(days)일마다 자동 보정", "\(days)日ごとに自動キャリブ", "每\(days)天自动校准") }
+    var helpAutoCal: String { t("Automatically starts a 4-stage calibration when plugged in after the interval elapses.", "충전기가 연결된 상태에서 정해진 주기가 지나면 자동으로 4단계 배터리 보정을 시작합니다.", "指定期間経過後、電源接続時に4段階キャリブを自動開始します。", "到达周期且插电时自动开始4阶段电池校准。") }
+    var calIntervalLabel: String { t("Calibration Cycle", "보정 권장·실행 주기", "キャリブ推奨・実行間隔", "校准提醒/自动周期") }
+    var helpCalInterval: String { t("Interval for the calibration reminder banner and (when enabled above) automatic calibration.", "보정 권장 배너가 뜨는 기준 주기이며, 위 자동 보정을 켜면 해당 주기로 자동 실행됩니다.", "キャリブ推奨通知の間隔です。上の自動キャリブがONの場合は自動実行にも使われます。", "控制校准提醒周期；开启上方自动校准时也将按此周期执行。") }
+    var powerOffCaveat: String { t("Apple Silicon Macs cannot maintain charge limits when completely shut down.", "Apple Silicon 맥은 전원을 완전히 끄면 하드웨어 특성상 충전 제한이 유지되지 않습니다.", "Apple Silicon Macは完全シャットダウン時の充電上限維持にハードウェア上非対応です。", "受硬件机制限制，Apple Silicon Mac完全关机时无法维持充电上限。") }
+
+    var menuBarSectionTitle: String { t("Menu Bar & Display", "메뉴 막대 · 표시", "メニューバー・表示", "菜单栏与显示") }
+    var styleLabel: String { t("Style", "표시", "表示形式", "显示样式") }
+    var styleIconPercent: String { t("Icon + %", "아이콘 + 잔량", "アイコン + 残量", "图标 + 电量") }
+    var styleIcon: String { t("Icon only", "아이콘만", "アイコンのみ", "仅图标") }
+    var stylePercent: String { t("% only", "잔량만", "残量のみ", "仅电量") }
+    var showLimitMenuBar: String { t("Show charge limit (e.g. 78%/80%)", "충전 제한 함께 표시 (예: 78%/80%)", "充電上限を併記 (例: 78%/80%)", "显示充电上限（如 78%/80%）") }
+    var showTempMenuBar: String { t("Show battery temperature", "배터리 온도 표시", "バッテリー温度を表示", "显示电池温度") }
+    var showPowerMenuBar: String { t("Show system power (W)", "사용 전력 표시 (W)", "消費電力を表示 (W)", "显示系统功耗 (W)") }
+    var showTimeMenuBar: String { t("Show remaining time", "남은 시간 표시", "残り時間を表示", "显示剩余时间") }
+    var showHardwarePct: String { t("Use hardware percentage", "하드웨어 잔량으로 표시", "ハードウェア残量で表示", "显示硬件原始电量") }
+    var useFahrenheit: String { t("Display temperature in °F", "온도를 화씨(°F)로 표시", "温度を華氏(°F)で表示", "使用华氏度(°F)显示温度") }
+    var helpMBShowLimit: String { t("Displays your active cap beside percentage in the menu bar.", "메뉴 막대에 현재 충전 상한을 함께 보여줍니다.", "メニューバーに現在の充電上限を併記します。", "在菜单栏电量旁同时显示当前充电上限。") }
+    var helpMBShowTemp: String { t("Displays live battery temperature in the menu bar.", "메뉴 막대에 실시간 배터리 온도를 표시합니다.", "メニューバーにリアルタイム温度を表示します。", "在菜单栏显示实时电池温度。") }
+    var helpMBShowPower: String { t("Displays live Mac system power draw in watts.", "메뉴 막대에 현재 맥 시스템 소비 전력(W)을 표시합니다.", "メニューバーに消費電力(W)を表示します。", "在菜单栏显示当前整机功耗(W)。") }
+    var helpMBShowTime: String { t("Displays time remaining to limit or empty.", "메뉴 막대에 제한 도달 또는 방전까지 남은 예상 시간을 표시합니다.", "メニューバーに上限到達または残り駆動時間を表示します。", "在菜单栏显示距上限或耗尽的预计时间。") }
+    var helpMBHardware: String { t("Shows raw BMS percentage. Charge limiting still uses macOS percentage.", "macOS 보정값이 아닌 배터리 칩의 원시 잔량을 표시합니다. 충전 제한 기준은 macOS 값 그대로입니다.", "BMS生の残量を表示します。充電制御は引き続きmacOS基準です。", "显示BMS原始电量；充电上限控制仍以macOS读数为准。") }
+
+    func alertsSectionTitle(_ count: Int) -> String { t("Notifications (\(count) on)", "알림 (\(count)개 켜짐)", "通知 (\(count)件ON)", "通知（已开启 \(count)项）") }
+    var alertLowThreshold: String { t("Low battery alert at", "배터리 부족 기준", "残量低下の基準", "低电量提醒阈值") }
+    var alertHotThreshold: String { t("High temp alert at", "배터리 고온 기준", "高温アラートの基準", "高温提醒阈值") }
+    func tempOrAbove(_ tStr: String) -> String { t("≥ \(tStr)", "\(tStr) 이상", "\(tStr)以上", "≥ \(tStr)") }
+    var openMacNotifSettings: String { t("Open macOS Notification Settings", "macOS 알림 설정 열기", "macOS通知設定を開く", "打开macOS通知设置") }
+    var helpOpenNotif: String { t("Opens macOS Notifications settings if alerts aren't appearing.", "알림이 뜨지 않을 때 시스템 설정의 알림 권한 화면으로 바로 이동합니다.", "通知が届かない場合にシステム設定の通知画面を開きます。", "若未收到通知，可直接前往系统通知权限设置。") }
+
+    var globalHotkeysToggle: String { t("Global Keyboard Shortcuts", "전역 단축키 사용", "グローバルショートカット", "全局快捷键") }
+    var helpGlobalHotkeys: String { t("Trigger Top Up, Pause, Awake, or Low Power from any app (no Accessibility permission needed).", "다른 앱을 쓰는 중에도 단축키로 Top Up·일시정지·절전 방지·저전력 모드를 바로 전환합니다(손쉬운 사용 권한 불필요).", "他アプリ使用中でもショートカットで即座に操作できます（アクセシビリティ権限不要）。", "在任意应用中通过快捷键切换Top Up、暂停、防休眠或低电量（无需辅助功能权限）。") }
+
+    func sectionsTitle(_ visible: Int, _ total: Int) -> String { t("Battery Tab Sections (\(visible)/\(total))", "배터리 탭 항목 표시 (\(visible)/\(total))", "バッテリータブ表示項目 (\(visible)/\(total))", "电池页显示模块（\(visible)/\(total)）") }
+    var backupTitle: String { t("Backup & Export", "백업 · 데이터 내보내기", "バックアップ・書き出し", "备份与数据导出") }
+    var exportSettings: String { t("Export JSON", "설정 내보내기", "設定書き出し", "导出设置") }
+    var importSettings: String { t("Import JSON", "설정 가져오기", "設定読み込み", "导入设置") }
+    var exportCSV: String { t("Export CSV", "기록 CSV", "履歴 CSV", "导出 CSV") }
+    var helpExportSettings: String { t("Saves all charge rules, schedules, and alert settings to a JSON file.", "현재 모든 충전 규칙·예약·알림 설정을 JSON 파일로 백업합니다.", "充電ルール・スケジュール・通知設定をJSONへバックアップします。", "将全部充电规则、定时任务和通知设置备份为JSON文件。") }
+    var helpImportSettings: String { t("Restores settings from a previously exported JSON file.", "백업해 둔 JSON 설정 파일을 불러와 바로 적용합니다.", "バックアップしたJSON設定ファイルを読み込んで適用します。", "从备份的JSON文件恢复全部设置。") }
+    var helpExportCSVBtn: String { t("Exports 7-day telemetry and daily health history as CSV.", "최근 7일 잔량·온도·전력 및 일별 수명 추이를 CSV 파일로 저장합니다.", "直近7日のテレメトリと日次容量推移をCSV出力します。", "将7天监测数据与每日健康趋势导出为CSV文件。") }
+
+    // MARK: - ViewModel Messages, Alerts & Errors
+
+    func awakeReason(_ block: AwakeBlock) -> String {
+        switch block {
+        case .overheated: return t("the Mac overheated", "맥이 너무 뜨거워", "Macが高温になったため", "Mac温度过高")
+        case .lowBattery(let limit): return t("battery dropped to \(limit)%", "배터리가 \(limit)% 이하라", "バッテリーが\(limit)%以下になったため", "电量降至\(limit)%以下")
+        case .unplugged: return t("charger was unplugged", "충전기가 빠져", "充電器が外れたため", "电源已断开")
+        }
+    }
+
+    func awakeEndedReason(_ block: AwakeBlock?) -> String {
+        if let block {
+            let r = awakeReason(block)
+            return t("Sleep prevention ended because \(r).", "\(r) 절전 방지를 껐습니다.", "\(r)スリープ防止を終了しました。", "因\(r)，已停止防休眠。")
+        }
+        return t("Sleep prevention ended after the scheduled duration.", "정한 시간이 지나 절전 방지를 껐습니다.", "指定時間が経過したためスリープ防止を終了しました。", "定时已到，已停止防休眠。")
+    }
+
+    func agentPausedReason(_ block: AwakeBlock) -> String {
+        let r = awakeReason(block)
+        return t("Auto-awake paused because \(r).", "\(r) 작업 중에도 절전을 막지 않습니다.", "\(r)作業中もスリープ防止を停止しています。", "因\(r)，代理运行时暂不阻止休眠。")
+    }
+
+    func presetAppliedBanner(_ preset: LongevityPreset, usesNative: Bool) -> String {
+        switch preset {
+        case .desk60:
+            return t("Desk 60% preset applied (50–60% Sailing · 36°C Heat Guard · sleep pause · 60d reminder)",
+                     "상시 거치(60%) 세팅 적용 완료 (50–60% Sailing · 36°C 발열보호 · 수면중 멈춤 · 60일 알림)",
+                     "常時接続(60%)を適用しました（50–60% Sailing・36°C発熱保護・スリープ停止・60日通知）",
+                     "已应用常驻电源(60%)方案（50–60% Sailing · 36°C过热保护 · 休眠暂停 · 60天提醒）")
+        case .portable80:
+            if usesNative {
+                return t("Portable 80% preset applied (80% limit · Top Up 4h reset · alerts)",
+                         "이동 겸용(80%) 세팅 적용 완료 (80% 제한 · Top Up 4시간 자동복귀 · 보호 알림)",
+                         "携帯兼用(80%)を適用しました（80%上限・Top Up 4h解除・保護通知）",
+                         "已应用移动兼顾(80%)方案（80%上限 · Top Up 4小时恢复 · 核心提醒）")
+            }
+            return t("Portable 80% preset applied (70–80% Sailing · 36°C Heat Guard · 20% low power)",
+                     "이동 겸용(80%) 세팅 적용 완료 (70–80% Sailing · 36°C 발열보호 · 20% 저전력)",
+                     "携帯兼用(80%)を適用しました（70–80% Sailing・36°C発熱保護・20%低電力）",
+                     "已应用移动兼顾(80%)方案（70–80% Sailing · 36°C过热保护 · 20%低电量）")
+        }
+    }
+
+    var presetUndone: String { t("Previous settings restored.", "이전 설정으로 되돌렸습니다.", "前の設定に戻しました。", "已恢复之前的设置。") }
+    func conflictQuitSent(_ count: Int) -> String { t("Sent quit request to \(count) conflicting app(s).", "충돌 앱 \(count)개에 종료 요청을 보냈습니다.", "競合アプリ\(count)件に終了を要求しました。", "已向\(count)个冲突应用发送退出请求。") }
+    var conflictOnlyHelper: String { t("Only a background helper is running. Uninstall it from that app.", "백그라운드 Helper만 실행 중입니다. 해당 앱에서 Helper를 제거해 주세요.", "バックグラウンドHelperのみ実行中です。該当アプリから削除してください。", "当前仅剩后台Helper在运行，请在对应应用中卸载。") }
+    var errNeedsHelper: String { t("This feature requires the Helper. Install it in Settings.", "이 기능은 확장 제어(Helper)가 필요합니다. 설정 탭에서 바로 설치할 수 있습니다.", "この機能にはHelperが必要です。設定タブからインストールしてください。", "此功能需要Helper，请在设置标签页中直接安装。") }
+    var errNoHighPower: String { t("This Mac does not support High Power Mode.", "이 Mac은 고성능 모드를 지원하지 않습니다.", "このMacは高出力モードに非対応です。", "此Mac不支持高功率模式。") }
+    func errUnknownURL(_ url: String) -> String { t("Ignored unknown URL: \(url)", "알 수 없는 주소라 실행하지 않았습니다: \(url)", "不明なURLのため無視しました: \(url)", "忽略未知URL：\(url)") }
+    func errHotkeyConflict(_ labels: String) -> String { t("Some shortcuts conflicted with another app: \(labels)", "일부 단축키가 다른 앱과 충돌해 등록되지 않았습니다: \(labels)", "一部ショートカットが他アプリと競合しました: \(labels)", "部分快捷键与其他应用冲突未能注册：\(labels)") }
+
+    var savedCSVBanner: String { t("Battery history saved as CSV.", "배터리 기록을 CSV로 저장했습니다.", "バッテリー履歴をCSV保存しました。", "已将电池记录导出为CSV。") }
+    func errExportCSV(_ detail: String) -> String { t("CSV export failed: \(detail)", "기록 내보내기 실패: \(detail)", "CSV書き出し失敗: \(detail)", "导出CSV失败：\(detail)") }
+    var savedJSONBanner: String { t("Settings exported to JSON.", "설정을 파일로 내보냈습니다.", "設定をJSONに書き出しました。", "已将设置导出为JSON。") }
+    func errExportJSON(_ detail: String) -> String { t("Settings export failed: \(detail)", "설정 내보내기 실패: \(detail)", "設定書き出し失敗: \(detail)", "导出设置失败：\(detail)") }
+    var importedJSONBanner: String { t("Settings restored from file.", "설정을 복원했습니다.", "設定を復元しました。", "已从文件恢复设置。") }
+    func errImportJSON(_ detail: String) -> String { t("Invalid settings file: \(detail)", "설정 파일 형식이 올바르지 않습니다: \(detail)", "設定ファイルの形式が不正です: \(detail)", "设置文件格式无效：\(detail)") }
+
+    var errNotifDenied: String { t("Notifications are disabled. Allow MacBatteryGuard in System Settings.", "알림이 꺼져 있습니다. 시스템 설정에서 MacBatteryGuard 알림을 허용해 주세요.", "通知が無効です。システム設定でMacBatteryGuardを許可してください。", "通知已关闭，请在系统设置中允许MacBatteryGuard发送通知。") }
+    var errLaunchAtLogin: String { t("Launch at login works after installing the app in /Applications.", "로그인 시 자동 실행 설정은 /Applications에 앱 설치 후 동작합니다.", "ログイン時起動は/Applicationsへアプリをインストール後に有効になります。", "将应用安装到 /Applications 后才能开启登录时启动。") }
+    var errHelperBundleOnly: String { t("Direct install works when running /Applications/MacBatteryGuard.app. Use Copy Command otherwise.", "앱 번들(/Applications/MacBatteryGuard.app)에서 실행할 때만 바로 설치할 수 있습니다. 터미널 명령 복사를 이용해 주세요.", "直接インストールは/Applications/MacBatteryGuard.app起動時のみ対応です。コマンドコピーをご利用ください。", "仅从 /Applications/MacBatteryGuard.app 运行时支持一键安装，请使用复制命令。") }
+    var helperInstalledBanner: String { t("Helper installed successfully.", "확장 제어(Helper)를 설치했습니다.", "Helperをインストールしました。", "Helper安装成功。") }
+    var helperRemovedBanner: String { t("Helper removed.", "확장 제어(Helper)를 제거했습니다.", "Helperを削除しました。", "已卸载Helper。") }
+    func errHelperScript(isInstall: Bool, detail: String) -> String {
+        if isInstall {
+            return t("Helper install failed: \(detail)", "Helper 설치 실패: \(detail)", "Helperインストール失敗: \(detail)", "Helper安装失败：\(detail)")
+        }
+        return t("Helper removal failed: \(detail)", "Helper 제거 실패: \(detail)", "Helper削除失敗: \(detail)", "Helper卸载失败：\(detail)")
+    }
+    var errHelperNoResponse: String { t("Helper did not respond.", "Helper가 응답하지 않습니다.", "Helperから応答がありません。", "Helper无响应。") }
+    var errReadNativeLimit: String { t("Could not read macOS charge limit.", "macOS 충전 제한을 읽지 못했습니다.", "macOS充電上限を読み取れませんでした。", "无法读取macOS充电上限。") }
+    func errNativeOverwritten(_ wanted: Int, _ actual: Int) -> String {
+        t("Set \(wanted)%, but another app or System Settings changed it to \(actual)%.",
+          "\(wanted)%로 설정했지만 다른 앱이나 시스템 설정이 \(actual)%로 바꿨습니다.",
+          "\(wanted)%に設定しましたが、他のアプリやシステム設定が\(actual)%へ変更しました。",
+          "已设为\(wanted)%，但其他应用或系统设置将其改为了\(actual)%。")
+    }
+    func errConflictBlocked(_ names: String) -> String {
+        t("Did not change charge limit because \(names) is running.",
+          "\(names)이(가) 실행 중이라 충전 제한을 바꾸지 않았습니다.",
+          "\(names)が実行中のため充電上限を変更しませんでした。",
+          "由于\(names)正在运行，未更改充电上限。")
+    }
+    func limitRestoredNotice(_ time: String, _ changed: Int, _ wanted: Int) -> String {
+        t("\(time) Limit was changed to \(changed)%; restored your \(wanted)% choice.",
+          "\(time) 제한이 \(changed)%로 바뀌어 있어 고른 \(wanted)%로 되돌렸습니다.",
+          "\(time) 上限が\(changed)%に変わっていたため\(wanted)%へ戻しました。",
+          "\(time) 检测到上限变为\(changed)%，已恢复为您选择的\(wanted)%。")
+    }
+    func errWriteNativeLimit(_ detail: String) -> String {
+        t("Could not change charge limit: \(detail)",
+          "충전 제한을 바꾸지 못했습니다: \(detail)",
+          "充電上限を変更できませんでした: \(detail)",
+          "无法修改充电上限：\(detail)")
+    }
+
+    func notificationBody(_ kind: AlertKind, percentage: Int, tempStr: String, calDays: Int, upperLimit: Int, detail: String?) -> String {
+        switch kind {
+        case .limitReached: return t("Battery reached \(percentage)% (charge limit).", "배터리가 \(percentage)%입니다. 충전 제한에 도달했습니다.", "バッテリーが\(percentage)%（充電上限）に達しました。", "电量已达\(percentage)%（充电上限）。")
+        case .topUpComplete: return t("Battery reached 100%. Limit restores automatically when unplugged.", "배터리가 100%까지 충전되었습니다. 외출 시 충전기를 분리하면 원래 제한으로 돌아갑니다.", "100%まで充電されました。電源を外すと元の制限へ戻ります。", "已充满100%，拔掉电源后自动恢复原上限。")
+        case .lowBattery: return t("Battery is down to \(percentage)%.", "배터리가 \(percentage)% 남았습니다.", "バッテリー残量が\(percentage)%です。", "电池电量仅剩\(percentage)%。")
+        case .hot: return t("Battery temperature is \(tempStr).", "배터리 온도가 \(tempStr)입니다.", "バッテリー温度が\(tempStr)です。", "电池温度达到\(tempStr)。")
+        case .thermalPaused: return t("Charging paused because battery reached \(tempStr).", "배터리 온도가 \(tempStr)에 도달해 충전을 일시 정지했습니다.", "バッテリーが\(tempStr)に達したため充電を一時停止しました。", "电池温度达到\(tempStr)，已暂停充电。")
+        case .calibrationDue: return t("\(calDays) days since last calibration. Calibration is recommended.", "마지막 보정 이후 \(calDays)일이 지났습니다. 배터리 보정을 권장합니다.", "前回のキャリブから\(calDays)日経過しました。実行を推奨します。", "距上次校准已过\(calDays)天，建议进行电池校准。")
+        case .calibrationComplete: return t("Calibration complete. Returned to \(upperLimit)% limit.", "배터리 보정이 완료되어 \(upperLimit)% 제한으로 돌아왔습니다.", "キャリブレーションが完了し\(upperLimit)%制限に戻りました。", "电池校准完成，已恢复\(upperLimit)%上限。")
+        case .slowCharger: return t("Charger connected, but battery is draining under load.", "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 소모되고 있습니다.", "充電中ですが負荷が高くバッテリーが減少しています。", "已连接充电器，但高负载下电池仍在掉电。")
+        case .awakeEnded, .schedule: return detail ?? ""
+        }
+    }
+
+    // Helper script runner errors
+    var errScriptMissing: String { t("Bundled script not found.", "설치 스크립트를 찾을 수 없습니다.", "同梱スクリプトが見つかりません。", "找不到内置安装脚本。") }
+    func errAdminPrompt(_ detail: String) -> String { t("Could not open admin prompt: \(detail)", "관리자 인증 창을 열지 못했습니다: \(detail)", "管理者認証ダイアログを開けませんでした: \(detail)", "无法打开管理员授权窗口：\(detail)") }
+    func errScriptExit(_ code: Int32) -> String { t("Command exited with code \(code).", "실행이 완료되지 않았습니다 (코드 \(code)).", "コマンドが終了コード\(code)で失敗しました。", "命令执行失败（退出码 \(code)）。") }
+}

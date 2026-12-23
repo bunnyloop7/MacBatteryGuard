@@ -1,5 +1,30 @@
 import Foundation
 
+public enum AppLanguage: String, Codable, Sendable, CaseIterable, Hashable {
+    case english = "en"
+    case korean = "ko"
+    case japanese = "ja"
+    case chinese = "zh"
+
+    public var nativeName: String {
+        switch self {
+        case .english: return "English"
+        case .korean: return "한국어"
+        case .japanese: return "日本語"
+        case .chinese: return "简体中文"
+        }
+    }
+
+    public var locale: Locale {
+        switch self {
+        case .english: return Locale(identifier: "en_US")
+        case .korean: return Locale(identifier: "ko_KR")
+        case .japanese: return Locale(identifier: "ja_JP")
+        case .chinese: return Locale(identifier: "zh_Hans_CN")
+        }
+    }
+}
+
 public enum MenuBarStyle: String, Codable, Sendable, CaseIterable {
     case iconAndPercent
     case icon
@@ -56,6 +81,7 @@ public enum AfterMacOSCalibrationAction: String, Codable, Sendable, CaseIterable
 
 /// Settings added after the first version. Every field has a default, so files without it still load.
 public struct ExtraSettings: Codable, Sendable, Equatable {
+    public var language: AppLanguage = .english
     public var menuBarStyle: MenuBarStyle = .iconAndPercent
     public var menuBarShowsPower = false
     public var menuBarShowsTime = false
@@ -107,6 +133,7 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
             (try? box.decodeIfPresent(T.self, forKey: key)) ?? fallback
         }
         let base = ExtraSettings()
+        language = read(.language, base.language)
         menuBarStyle = read(.menuBarStyle, base.menuBarStyle)
         menuBarShowsPower = read(.menuBarShowsPower, base.menuBarShowsPower)
         menuBarShowsTime = read(.menuBarShowsTime, base.menuBarShowsTime)

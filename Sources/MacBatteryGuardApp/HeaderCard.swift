@@ -5,6 +5,7 @@ struct HeaderCard: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
+        let l = vm.l
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 HStack(spacing: 6) {
@@ -13,7 +14,7 @@ struct HeaderCard: View {
                     Text("MacBatteryGuard")
                         .font(.headline)
                     if vm.activePowerMode != .automatic {
-                        Text(vm.activePowerMode.title)
+                        Text(l.powerModeTitle(vm.activePowerMode))
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -22,9 +23,7 @@ struct HeaderCard: View {
                                 in: Capsule()
                             )
                             .foregroundStyle(vm.activePowerMode == .lowPower ? .orange : .purple)
-                            .help(vm.activePowerMode == .lowPower
-                                ? "현재 macOS 저전력 모드가 켜져 있어 전력 소비를 줄입니다."
-                                : "현재 macOS 고성능 모드가 켜져 있어 냉각·성능을 최대로 유지합니다.")
+                            .help(vm.activePowerMode == .lowPower ? l.helpPowerLowPill : l.helpPowerHighPill)
                     }
                 }
                 Spacer()
@@ -34,16 +33,14 @@ struct HeaderCard: View {
                     .padding(.vertical, 3)
                     .background(vm.phaseBadgeColor.opacity(0.16), in: Capsule())
                     .foregroundStyle(vm.phaseBadgeColor)
-                    .help(vm.phaseDetail ?? "현재 배터리 충전 및 보호 상태입니다.")
+                    .help(vm.phaseDetail ?? l.helpPhaseDefault)
             }
 
             HStack(alignment: .lastTextBaseline, spacing: 14) {
                 Text("\(vm.shownPercentage)%")
                     .font(.system(size: 34, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .help(vm.settings.extra.usesHardwarePercentage
-                        ? "배터리 칩이 직접 측정한 원시 잔량입니다."
-                        : "macOS가 표시하는 현재 배터리 잔량입니다.")
+                    .help(vm.settings.extra.usesHardwarePercentage ? l.helpHardwarePercent : l.helpMacOSPercent)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
@@ -51,14 +48,12 @@ struct HeaderCard: View {
                             vm.formatTemperature(vm.snapshot.temperatureC),
                             systemImage: "thermometer.medium"
                         )
-                        .help("현재 배터리 팩 온도입니다. 36°C 이상 고온 충전은 수명 저하를 가속합니다.")
+                        .help(l.helpTemperature)
                         Label(
                             String(format: "%.1fW", abs(vm.snapshot.powerW)),
                             systemImage: vm.snapshot.isCharging ? "bolt.fill" : "powerplug"
                         )
-                        .help(vm.snapshot.isCharging
-                            ? "배터리로 들어가는 실시간 충전 전력입니다."
-                            : "배터리에서 나가는 실시간 방전 전력입니다.")
+                        .help(vm.snapshot.isCharging ? l.helpPowerCharging : l.helpPowerDischarging)
                         if let remaining = vm.remainingText {
                             Label(remaining, systemImage: "clock")
                         }
@@ -67,17 +62,12 @@ struct HeaderCard: View {
                     .foregroundStyle(.secondary)
 
                     HStack(spacing: 10) {
-                        Text(String(format: "수명 %.1f%%", vm.snapshot.healthPercent))
-                            .help("공장 설계 용량(\(vm.snapshot.designCapacityMAh) mAh) 대비 현재 최대 충전 용량(\(vm.snapshot.maxCapacityMAh) mAh) 비율입니다.")
-                        if let rated = vm.snapshot.designCycleCount {
-                            Text("사이클 \(vm.snapshot.cycleCount)/\(rated)회")
-                                .help("누적 완전 충방전 횟수 / Apple 설계 수명 기준(\(rated)회)입니다.")
-                        } else {
-                            Text("사이클 \(vm.snapshot.cycleCount)회")
-                                .help("누적 완전 충방전 횟수입니다.")
-                        }
+                        Text(l.healthSummary(vm.snapshot.healthPercent))
+                            .help(l.helpHealth(vm.snapshot.designCapacityMAh, vm.snapshot.maxCapacityMAh))
+                        Text(l.cycleSummary(vm.snapshot.cycleCount, rated: vm.snapshot.designCycleCount))
+                            .help(l.helpCycles(vm.snapshot.designCycleCount))
                         Text(vm.backendLabel)
-                            .help("현재 사용 중인 충전 제어 방식입니다.")
+                            .help(l.helpBackend)
                     }
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -97,30 +87,73 @@ struct HeaderCard: View {
     }
 
     private var longevityPresetBar: some View {
-        let isActive = vm.isMaxLongevityPresetActive
-        return Button {
-            vm.applyMaxLongevityPreset()
-        } label: {
+        let l = vm.l
+        let deskActive = vm.isLongevityPresetActive(.desk60)
+        let portableActive = vm.isLongevityPresetActive(.portable80)
+        let isCalibrating = vm.decision.map { $0.calibrationStage != .idle } ?? false
+        let locked = vm.isApplyingLimit || !vm.conflicts.isEmpty || isCalibrating
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(l.presetSectionLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 6) {
-                Image(systemName: isActive ? "checkmark.seal.fill" : "sparkles")
-                Text(isActive ? "수명 극대화 세팅 적용 중" : "원클릭 수명 극대화 자동 세팅")
-                    .font(.caption.weight(.medium))
-                Spacer()
-                if !isActive {
-                    Text("추천 적용")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                presetChip(
+                    title: l.presetDeskTitle,
+                    icon: deskActive ? "checkmark.seal.fill" : "desktopcomputer",
+                    active: deskActive,
+                    disabled: locked || vm.usesNativeLimit,
+                    help: vm.usesNativeLimit ? l.helpPresetDeskNeedsHelper : l.helpPresetDesk
+                ) {
+                    vm.applyLongevityPreset(.desk60)
+                }
+                presetChip(
+                    title: l.presetPortableTitle,
+                    icon: portableActive ? "checkmark.seal.fill" : "laptopcomputer",
+                    active: portableActive,
+                    disabled: locked,
+                    help: l.helpPresetPortable
+                ) {
+                    vm.applyLongevityPreset(.portable80)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity)
-            .background((isActive ? Color.green : Color.accentColor).opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-            .foregroundStyle(isActive ? Color.green : Color.primary)
+            if vm.usesNativeLimit {
+                Note(l.presetDeskNeedsHelperInline)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(vm.isApplyingLimit || !vm.conflicts.isEmpty)
-        .help("복잡한 설정 없이 한 번에 배터리 수명을 최대화합니다: 80% 상한 · 70–80% Sailing · 36°C 발열 보호 · 수면 중 충전 멈춤 · Top Up 4시간 자동 복귀 · 20% 저전력 전환 · 과열/저배터리 안전 해제 · 핵심 보호 알림")
+    }
+
+    private func presetChip(
+        title: String, icon: String, active: Bool, disabled: Bool, help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Group {
+            Button(action: action) {
+                HStack(spacing: 5) {
+                    Image(systemName: icon)
+                        .font(.caption)
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(
+                    (active ? Color.green : Color.accentColor).opacity(disabled ? 0.07 : 0.14),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .foregroundStyle(active ? Color.green : (disabled ? Color.secondary : Color.primary))
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+        }
+        .help(help)
     }
 }
 
@@ -128,19 +161,20 @@ struct BannersSection: View {
     @ObservedObject var vm: AppViewModel
 
     var body: some View {
+        let l = vm.l
         if !vm.conflicts.isEmpty {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("충돌 앱 감지: \(vm.conflicts.joined(separator: ", "))")
+                    Text(l.conflictTitle(vm.conflicts.joined(separator: ", ")))
                         .font(.caption.weight(.semibold))
-                    Note("서로 충전 제한을 덮어쓰지 않도록 제어를 멈췄습니다.")
-                    Button("충돌 앱 종료") { vm.terminateConflictApps() }
+                    Note(l.conflictNote)
+                    Button(l.quitConflictApps) { vm.terminateConflictApps() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .font(.caption)
-                        .help("감지된 다른 배터리 제어 앱에 정상 종료를 요청합니다.")
+                        .help(l.helpQuitConflict)
                 }
             }
             .padding(10)
@@ -150,11 +184,8 @@ struct BannersSection: View {
 
         if vm.isSlowCharger {
             banner(
-                "충전기 출력 부족", icon: "bolt.trianglebadge.exclamationmark.fill", .orange,
-                String(
-                    format: "충전기가 연결되어 있지만 현재 소비 전력이 더 커서 배터리가 %.1fW로 소모되고 있습니다.",
-                    abs(vm.snapshot.powerW)
-                )
+                l.slowChargerTitle, icon: "bolt.trianglebadge.exclamationmark.fill", .orange,
+                l.slowChargerNote(abs(vm.snapshot.powerW))
             )
         }
 
@@ -163,17 +194,17 @@ struct BannersSection: View {
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .foregroundStyle(.purple)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("배터리 보정 권장")
+                    Text(l.calDueTitle)
                         .font(.caption.weight(.semibold))
-                    Note("마지막 보정 이후 \(vm.settings.effectivePolicy.calibrationIntervalDays)일이 지났습니다. 잔량 정확도를 유지하려면 보정을 진행해 주세요.")
+                    Note(l.calDueNote(vm.settings.effectivePolicy.calibrationIntervalDays))
                     HStack(spacing: 6) {
-                        Button("지금 보정") { vm.toggleCalibration() }
+                        Button(l.calibrateNow) { vm.toggleCalibration() }
                             .buttonStyle(.borderedProminent)
                             .tint(.purple)
-                            .help("충전기를 꽂은 채 100%→15%→100%→제한 순서로 잔량 센서를 보정합니다.")
-                        Button("7일 뒤 알림") { vm.snoozeCalibration(days: 7) }
+                            .help(l.helpCalibrateNow)
+                        Button(l.snooze7Days) { vm.snoozeCalibration(days: 7) }
                             .buttonStyle(.bordered)
-                            .help("보정 권장 알림을 7일 동안 숨깁니다.")
+                            .help(l.helpSnooze7d)
                     }
                     .controlSize(.small)
                     .font(.caption)
@@ -186,20 +217,20 @@ struct BannersSection: View {
 
         if vm.hasNoChargeControl {
             banner(
-                "이 macOS에서는 충전을 제어할 수 없습니다", icon: "exclamationmark.triangle.fill", .yellow,
-                "충전 제한 방식이 바뀐 것 같습니다. 앱을 업데이트해야 하며, 절전 방지와 배터리 정보는 그대로 동작합니다."
+                l.noChargeControlTitle, icon: "exclamationmark.triangle.fill", .yellow,
+                l.noChargeControlNote
             )
         } else if vm.helperOutdated {
             helperActionBanner(
-                "확장 제어(Helper) 업데이트 필요",
-                "앱과 Helper 버전이 다릅니다. 관리자 인증 한 번으로 바로 업데이트할 수 있습니다.",
-                buttonTitle: vm.helperActionInProgress == .install ? "설치 중..." : "지금 다시 설치"
+                l.helperUpdateTitle,
+                l.helperUpdateNote,
+                buttonTitle: vm.helperActionInProgress == .install ? l.installing : l.reinstallNow
             )
         } else if !vm.supportsNativeLimit && !vm.helperConnected {
             helperActionBanner(
-                "충전 제어 Helper 미연결 (모니터링 전용)",
-                "관리자 인증 한 번으로 Helper를 설치하면 충전 제어가 바로 켜집니다.",
-                buttonTitle: vm.helperActionInProgress == .install ? "설치 중..." : "지금 설치"
+                l.helperMissingTitle,
+                l.helperMissingNote,
+                buttonTitle: vm.helperActionInProgress == .install ? l.installing : l.installNow
             )
         }
 
@@ -211,7 +242,7 @@ struct BannersSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if vm.needsNotificationSettings {
                     Spacer(minLength: 4)
-                    Button("알림 설정 열기") { SystemShortcuts.openNotificationSettings() }
+                    Button(l.openNotificationSettings) { SystemShortcuts.openNotificationSettings() }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                         .font(.caption2)
@@ -229,15 +260,15 @@ struct BannersSection: View {
                     Spacer(minLength: 4)
                     switch action {
                     case .revealFile(let url):
-                        Button("Finder에서 보기") { SystemShortcuts.revealInFinder(url) }
+                        Button(l.revealInFinder) { SystemShortcuts.revealInFinder(url) }
                             .buttonStyle(.link)
                             .font(.caption2)
                     case .undoPreset:
-                        Button("되돌리기") { vm.undoMaxLongevityPreset() }
+                        Button(l.undo) { vm.undoLongevityPreset() }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                             .font(.caption2)
-                            .help("방금 적용한 수명 극대화 세팅 직전의 설정으로 복원합니다.")
+                            .help(l.helpUndoPreset)
                     }
                 }
             }
@@ -251,7 +282,8 @@ struct BannersSection: View {
     }
 
     private func helperActionBanner(_ title: String, _ text: String, buttonTitle: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        let l = vm.l
+        return HStack(alignment: .top, spacing: 8) {
             Image(systemName: "lock.shield")
                 .foregroundStyle(.blue)
             VStack(alignment: .leading, spacing: 6) {
@@ -263,7 +295,7 @@ struct BannersSection: View {
                     .controlSize(.small)
                     .font(.caption)
                     .disabled(vm.helperActionInProgress != nil)
-                    .help("macOS 관리자 암호 또는 Touch ID 인증으로 확장 제어 Helper를 바로 설치합니다.")
+                    .help(l.helpInstallHelper)
             }
         }
         .padding(10)

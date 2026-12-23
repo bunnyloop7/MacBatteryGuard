@@ -181,15 +181,6 @@ final class GlobalHotkeyManager {
             case .toggleLowPower: return UInt32(kVK_ANSI_L)
             }
         }
-
-        var label: String {
-            switch self {
-            case .toggleTopUp: return "⌃⌥⌘T · Top Up 토글"
-            case .togglePause: return "⌃⌥⌘P · 충전 일시정지/재개"
-            case .toggleAwake: return "⌃⌥⌘A · 직접 절전 방지 토글"
-            case .toggleLowPower: return "⌃⌥⌘L · 저전력 모드 토글"
-            }
-        }
     }
 
     private static let signature: OSType = 0x4D42_4744 // 'MBGD'
@@ -291,9 +282,9 @@ enum HelperScriptRunner {
     }
 
     /// Passes the script path through `argv` and `quoted form of` so there is no shell interpolation.
-    static func runElevated(scriptURL: URL) -> Outcome {
+    static func runElevated(scriptURL: URL, l: L10n) -> Outcome {
         guard FileManager.default.isReadableFile(atPath: scriptURL.path) else {
-            return .failed("설치 스크립트를 찾을 수 없습니다.")
+            return .failed(l.errScriptMissing)
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -309,7 +300,7 @@ enum HelperScriptRunner {
         do {
             try process.run()
         } catch {
-            return .failed("관리자 인증 창을 열지 못했습니다: \(error.localizedDescription)")
+            return .failed(l.errAdminPrompt(error.localizedDescription))
         }
         let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -318,7 +309,7 @@ enum HelperScriptRunner {
         if message.contains("-128") || message.localizedCaseInsensitiveContains("User canceled") {
             return .cancelled
         }
-        return .failed(message.isEmpty ? "실행이 완료되지 않았습니다 (코드 \(process.terminationStatus))." : message)
+        return .failed(message.isEmpty ? l.errScriptExit(process.terminationStatus) : message)
     }
 }
 

@@ -877,7 +877,7 @@ enum SelfTestRunner {
             "\(String(describing: snappedTarget)) \(first100) \(fiveSecLater100) \(wild.manualUpperLimit)"
         )
 
-        // 9. Sleep safetyAutoStop override & one-click max-longevity preset
+        // 9. Sleep safetyAutoStop override, 2 longevity presets (desk60 / portable80), sleep-pause safety, Top Up cancel, and AppLanguage defaults
         var forcedAwake = AgentAwakeSettings()
         forcedAwake.safetyAutoStop = false
         var forcedUnplug = forcedAwake
@@ -886,21 +886,62 @@ enum SelfTestRunner {
         presetSettings.manualUpperLimit = 95
         presetSettings.extra.pausesChargingAsleep = false
         presetSettings.agentAwake.safetyAutoStop = false
-        let beforePreset = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: false, nativeEffectiveLimit: nil)
-        presetSettings.applyMaxLongevityPreset(now: now)
-        let afterPreset = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: false, nativeEffectiveLimit: nil)
-        let afterPresetNative = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: true, nativeEffectiveLimit: 80)
+        let savedBeforePreset = presetSettings
+        let beforeDesk = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        presetSettings.applyLongevityPreset(.desk60, hardwareHoldsLimitAsleep: true, now: now)
+        let deskActive = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
+        let deskNotPortable = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
+        let deskBlockedNative = !presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: true, nativeEffectiveLimit: 80)
+        // desk60 enforces 60% via Helper while keeping preferredLimit=80 only for macOS-native fallback
+        let deskValues = presetSettings.effectivePolicy.upperLimit == 60
+            && presetSettings.manualSailingLower == 50
+            && presetSettings.manualCalibrationIntervalDays == 60
+            && presetSettings.extra.pausesChargingAsleep == true
+            && presetSettings.preferredLimit == 80
+        // Applying desk60 while Top Up or hold is active cancels override via resumeNormalCharging()
+        var overrideEngine = BatteryPolicyEngine()
+        overrideEngine.startTopUp()
+        let duringTopUp = overrideEngine.evaluate(snapshot: makeSnapshot(pct: 82, charging: true), settings: presetSettings, capabilities: SimulatedMac.caps, now: now)
+        overrideEngine.resumeNormalCharging()
+        let afterPresetResume = overrideEngine.evaluate(snapshot: makeSnapshot(pct: 82, charging: true), settings: presetSettings, capabilities: SimulatedMac.caps, now: now)
+        let presetClearsTopUp = duringTopUp.topUpActive && !afterPresetResume.topUpActive
+            && overrideEngine.macOSLimit(for: afterPresetResume, percentage: 82, settings: presetSettings) == 60
+        // Undo restores exact prior snapshot
+        let restored = savedBeforePreset
+        let undoRestores = restored.manualUpperLimit == 95 && !restored.agentAwake.isSafetyAutoStopEnabled
+        // portable80: sleep pause off on macOS27/firmware-hysteresis, on for legacy SMC
+        presetSettings.applyLongevityPreset(.portable80, hardwareHoldsLimitAsleep: true, now: now)
+        let portableActive = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
+        let portableNative80 = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 80)
+        let portableNative90 = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 90)
+        var legacySMCPortable = AppSettings()
+        legacySMCPortable.applyLongevityPreset(.portable80, hardwareHoldsLimitAsleep: false, now: now)
+        let legacySMCSafeAsleep = legacySMCPortable.extra.pausesChargingAsleep == true
+            && legacySMCPortable.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: false)
+        // Legacy pre-i18n JSON (pausesChargingAsleep=true, no language) decodes cleanly to English
+        let legacyPreI18nJSON = #"{"pausesChargingAsleep":true}"#
+        let decodedPreI18n = try? JSONDecoder().decode(ExtraSettings.self, from: Data(legacyPreI18nJSON.utf8))
+        let defaultLang = AppSettings().extra.language == .english
+        let langJSON = #"{"language":"ja"}"#
+        let decodedLang = (try? JSONDecoder().decode(ExtraSettings.self, from: Data(langJSON.utf8)))?.language
+        let badLangJSON = #"{"language":"klingon"}"#
+        let fallbackLang = (try? JSONDecoder().decode(ExtraSettings.self, from: Data(badLangJSON.utf8)))?.language
         check(
             forcedAwake.block(percentage: 5, onBattery: true, overheated: true) == nil
                 && forcedUnplug.block(percentage: 5, onBattery: true, overheated: true) == .unplugged
-                && !beforePreset && afterPreset && afterPresetNative
+                && !beforeDesk && deskActive && deskNotPortable && deskBlockedNative && deskValues
+                && presetClearsTopUp && undoRestores
+                && portableActive && portableNative80 && portableNative90 && legacySMCSafeAsleep
                 && presetSettings.extra.topUpAutoCancelHours == 4
-                && presetSettings.extra.pausesChargingAsleep
+                && !presetSettings.extra.pausesChargingAsleep
                 && presetSettings.extra.lowPower == .belowLevel
                 && presetSettings.extra.lowPowerLevel == 20
-                && AppSettings.recommendedAlerts.isSubset(of: presetSettings.extra.alerts),
-            "safetyAutoStop=false runs through overheat/low battery, and one-click max-longevity preset configures all optimal guards",
-            "\(beforePreset) \(afterPreset) \(afterPresetNative)"
+                && AppSettings.recommendedAlerts.isSubset(of: presetSettings.extra.alerts)
+                && decodedPreI18n?.language == .english && decodedPreI18n?.pausesChargingAsleep == true
+                && defaultLang && decodedLang == .japanese && fallbackLang == .english
+                && AppLanguage.chinese.nativeName == "简体中文",
+            "safetyAutoStop=false, desk60/portable80 presets (sleep-safe, Top Up cancel, native checks), and AppLanguage decoding work",
+            "\(deskActive) \(deskValues) \(presetClearsTopUp) \(portableActive) \(legacySMCSafeAsleep) \(String(describing: decodedLang))"
         )
     }
 

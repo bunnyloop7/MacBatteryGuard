@@ -55,11 +55,20 @@ private struct MenuBarLabel: View {
     }
 }
 
-private enum PopoverTab: String, CaseIterable {
-    case battery = "배터리"
-    case awake = "절전 방지"
-    case automation = "자동화"
-    case settings = "설정"
+private enum PopoverTab: CaseIterable {
+    case battery
+    case awake
+    case automation
+    case settings
+
+    func title(_ l: L10n) -> String {
+        switch self {
+        case .battery: return l.tabBattery
+        case .awake: return l.tabAwake
+        case .automation: return l.tabAutomation
+        case .settings: return l.tabSettings
+        }
+    }
 }
 
 private struct PopoverContentView: View {
@@ -67,12 +76,13 @@ private struct PopoverContentView: View {
     private let tab = State(initialValue: PopoverTab.battery)
 
     var body: some View {
+        let l = vm.l
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HeaderCard(vm: vm)
                 BannersSection(vm: vm)
-                Picker("탭", selection: tab.projectedValue) {
-                    ForEach(PopoverTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                Picker("Tab", selection: tab.projectedValue) {
+                    ForEach(PopoverTab.allCases, id: \.self) { Text($0.title(l)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -82,19 +92,20 @@ private struct PopoverContentView: View {
                 case .automation: AutomationTab(vm: vm)
                 case .settings: SettingsTab(vm: vm)
                 }
-                footer
+                footer(l)
             }
             .padding(14)
         }
+        .environment(\.locale, vm.settings.extra.language.locale)
         .frame(maxHeight: 640)
         // A ScrollView has no height of its own, so the menu bar popup would collapse to a thin line.
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { vm.refresh() }
     }
 
-    private var footer: some View {
-        HStack {
-            Toggle("로그인 시 실행", isOn: Binding(
+    private func footer(_ l: L10n) -> some View {
+        HStack(spacing: 8) {
+            Toggle(l.launchAtLogin, isOn: Binding(
                 get: { vm.launchAtLogin },
                 set: { vm.toggleLaunchAtLogin($0) }
             ))
@@ -103,7 +114,28 @@ private struct PopoverContentView: View {
 
             Spacer()
 
-            Button(vm.supportsNativeLimit ? "종료" : "안전 종료") {
+            Menu {
+                ForEach(AppLanguage.allCases, id: \.self) { lang in
+                    Button {
+                        vm.settings.extra.language = lang
+                        vm.persistAndSyncSettings()
+                    } label: {
+                        if vm.settings.extra.language == lang {
+                            Label(lang.nativeName, systemImage: "checkmark")
+                        } else {
+                            Text(lang.nativeName)
+                        }
+                    }
+                }
+            } label: {
+                Label(vm.settings.extra.language.rawValue.uppercased(), systemImage: "globe")
+                    .font(.caption)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(l.helpLanguage)
+
+            Button(vm.supportsNativeLimit ? l.quit : l.safeQuit) {
                 vm.quitSafely()
             }
             .font(.caption)
