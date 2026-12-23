@@ -39,6 +39,11 @@ struct BatteryTab: View {
     private let powerWindowState = State(initialValue: PowerWindow.instant)
     private let chartMetricState = State(initialValue: ChartMetric.percentage)
     private let chartRangeState = State(initialValue: ChartRange.day)
+    private let draftUpperState = State(initialValue: Double?.none)
+    private let draftSailingState = State(initialValue: Double?.none)
+    private let draftPauseCState = State(initialValue: Double?.none)
+    private let draftResumeCState = State(initialValue: Double?.none)
+    private let isDraggingSliderState = State(initialValue: false)
 
     private var powerWindow: PowerWindow {
         get { powerWindowState.wrappedValue }
@@ -63,6 +68,7 @@ struct BatteryTab: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .help("오토는 권장 70–80% Sailing과 36°C 발열 보호를 자동 적용하고, 수동은 모든 한계값을 직접 지정합니다.")
             quickActions
             if let stage = vm.decision?.calibrationStage, stage != .idle {
                 calibrationProgressCard(stage: stage)
@@ -119,6 +125,7 @@ struct BatteryTab: View {
         .buttonStyle(.bordered)
         .tint(vm.isTopUpActive ? .orange : .primary)
         .controlSize(.small)
+        .help("외출 전 일시적으로 100%까지 충전합니다. 충전기를 빼거나 자동 해제 시간이 지나면 원래 제한으로 돌아갑니다.")
     }
 
     private var quickActions: some View {
@@ -138,6 +145,9 @@ struct BatteryTab: View {
                         .frame(maxWidth: .infinity)
                 }
                 .tint(isHeld ? .orange : .primary)
+                .help(isHeld
+                    ? "일시정지·방전을 끝내고 설정된 충전 제한 정책으로 돌아갑니다."
+                    : "현재 잔량에서 충전을 멈추고 어댑터 전원으로만 맥을 사용합니다.")
                 Menu {
                     if canDrainToLimit {
                         Button("현재 제한(\(limit)%)까지") { vm.discharge(to: limit) }
@@ -151,6 +161,7 @@ struct BatteryTab: View {
                         .frame(maxWidth: .infinity)
                 }
                 .disabled(vm.capabilities?.canDischarge != true || (levels.isEmpty && !canDrainToLimit))
+                .help("충전기를 꽂은 상태에서 목표 잔량까지 배터리를 먼저 사용합니다.")
                 Button {
                     vm.toggleCalibration()
                 } label: {
@@ -159,6 +170,7 @@ struct BatteryTab: View {
                 }
                 .tint(isCalibrating ? .purple : .primary)
                 .disabled(vm.capabilities?.canDischarge != true)
+                .help("100%→15%→100%→제한 4단계 자동 사이클로 배터리 잔량 표시 오차를 보정합니다(월 1회 권장).")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -249,6 +261,10 @@ struct BatteryTab: View {
     private var manualSection: some View {
         let settings = vm.settings
         let isCalibrating = vm.decision.map { $0.calibrationStage != .idle } ?? false
+        let shownUpper = Int((draftUpperState.wrappedValue ?? Double(settings.manualUpperLimit)).rounded())
+        let shownSailing = Int((draftSailingState.wrappedValue ?? Double(settings.effectivePolicy.sailingLower)).rounded())
+        let shownPauseC = draftPauseCState.wrappedValue ?? settings.manualThermalPauseC
+        let shownResumeC = draftResumeCState.wrappedValue ?? settings.effectivePolicy.thermalResumeC
         return Card {
             HStack {
                 Text("수동 세부 설정")
@@ -257,23 +273,64 @@ struct BatteryTab: View {
                 Button("오토 최적값 복원") { vm.resetManualToOptimal() }
                     .font(.caption2)
                     .buttonStyle(.link)
+                    .help("충전 상한 80%, Sailing 70%, 발열 보호 36°C/33°C 기본값으로 되돌립니다.")
             }
 
             // Quick longevity presets
             HStack(spacing: 4) {
-                presetButton("보관 60%", upper: 60, lower: 50)
-                presetButton("추천 80%", upper: 80, lower: 70)
-                presetButton("균형 90%", upper: 90, lower: 80)
-                presetButton("100%", upper: 100, lower: 95)
+                presetButton("보관 60%", upper: 60, lower: 50, tip: "항상 충전기를 꽂아 두는 데스크톱·장기 보관에 가장 유리합니다(50–60%).")
+                presetButton("추천 80%", upper: 80, lower: 70, tip: "일상 사용과 배터리 수명 보호의 가장 균형 잡힌 권장 구간입니다(70–80%).")
+                presetButton("균형 90%", upper: 90, lower: 80, tip: "외출이 잦아 여유 잔량이 필요할 때 적합합니다(80–90%).")
+                presetButton("100%", upper: 100, lower: 95, tip: "충전 제한을 해제하고 100%까지 충전합니다.")
             }
             .disabled(isCalibrating)
 
-            row("충전 상한", "\(settings.manualUpperLimit)%")
+            HStack {
+                Text("충전 상한")
+                    .help("배터리가 이 잔량에 도달하면 충전을 멈추고 어댑터 전원으로 직결 구동합니다.")
+                Spacer()
+                Button {
+                    draftUpperState.wrappedValue = nil
+                    vm.setLimit(max(50, settings.manualUpperLimit - 1))
+                } label: { Image(systemName: "minus") }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(isCalibrating || settings.manualUpperLimit <= 50)
+                Text("\(shownUpper)%")
+                    .monospacedDigit()
+                    .fontWeight(.medium)
+                    .frame(width: 36, alignment: .center)
+                Button {
+                    draftUpperState.wrappedValue = nil
+                    vm.setLimit(min(100, settings.manualUpperLimit + 1))
+                } label: { Image(systemName: "plus") }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(isCalibrating || settings.manualUpperLimit >= 100)
+            }
             Slider(
-                value: Binding(get: { Double(settings.manualUpperLimit) }, set: { vm.setLimit(Int($0)) }),
-                in: 50...100, step: 1
+                value: Binding(
+                    get: { draftUpperState.wrappedValue ?? Double(settings.manualUpperLimit) },
+                    set: { value in
+                        if isDraggingSliderState.wrappedValue {
+                            draftUpperState.wrappedValue = value
+                        } else {
+                            draftUpperState.wrappedValue = nil
+                            vm.setLimit(Int(value.rounded()))
+                        }
+                    }
+                ),
+                in: 50...100, step: 1,
+                onEditingChanged: { editing in
+                    isDraggingSliderState.wrappedValue = editing
+                    if !editing, let picked = draftUpperState.wrappedValue {
+                        draftUpperState.wrappedValue = nil
+                        vm.setLimit(Int(picked.rounded()))
+                    }
+                }
             )
             .disabled(isCalibrating)
+            .help("드래그 후 손을 떼면 적용됩니다.")
             if isCalibrating {
                 Note("보정이 진행되는 동안에는 충전 상한을 바꿀 수 없습니다.")
             } else if !vm.acceptsLowLimits, settings.manualUpperLimit < 80 {
@@ -281,59 +338,107 @@ struct BatteryTab: View {
             }
 
             Toggle("Sailing (하한까지 쓴 뒤 다시 충전)", isOn: vm.binding(\.manualSailingEnabled))
+                .help("상한 도달 후 1%만 줄어도 바로 재충전하는 미세 사이클을 막기 위해, 하한까지 떨어질 때만 다시 충전합니다.")
             if settings.manualSailingEnabled {
-                row("Sailing 하한", "\(settings.effectivePolicy.sailingLower)%")
+                row("Sailing 하한", "\(shownSailing)%")
+                    .help("이 잔량 이하로 내려가면 충전 상한까지 다시 충전합니다.")
                 Slider(
                     value: Binding(
-                        get: { Double(settings.manualSailingLower) },
-                        set: {
-                            vm.settings.manualSailingLower = Int($0)
-                            vm.persistAndSyncSettings()
+                        get: { draftSailingState.wrappedValue ?? Double(settings.manualSailingLower) },
+                        set: { value in
+                            if isDraggingSliderState.wrappedValue {
+                                draftSailingState.wrappedValue = value
+                            } else {
+                                draftSailingState.wrappedValue = nil
+                                vm.settings.manualSailingLower = Int(value.rounded())
+                                vm.persistAndSyncSettings()
+                            }
                         }
                     ),
-                    in: 40...Double(max(45, settings.manualUpperLimit - 2)), step: 1
+                    in: 40...Double(max(45, settings.manualUpperLimit - 2)), step: 1,
+                    onEditingChanged: { editing in
+                        isDraggingSliderState.wrappedValue = editing
+                        if !editing, let picked = draftSailingState.wrappedValue {
+                            draftSailingState.wrappedValue = nil
+                            vm.settings.manualSailingLower = Int(picked.rounded())
+                            vm.persistAndSyncSettings()
+                        }
+                    }
                 )
             }
 
             Toggle("발열 보호 (뜨거우면 충전 멈춤)", isOn: vm.binding(\.manualThermalGuardEnabled))
+                .help("고온에서 충전하면 리튬이온 배터리 열화가 빨라집니다. 기준 온도 이상이면 충전을 잠시 멈춥니다.")
             if settings.manualThermalGuardEnabled {
-                row("충전 멈춤 온도", vm.formatTemperature(settings.manualThermalPauseC, decimals: 0))
+                row("충전 멈춤 온도", vm.formatTemperature(shownPauseC, decimals: 0))
+                    .help("배터리 온도가 이 값 이상이면 충전을 일시 정지합니다.")
                 Slider(
                     value: Binding(
-                        get: { settings.manualThermalPauseC },
-                        set: {
-                            vm.settings.manualThermalPauseC = $0
-                            vm.settings.manualThermalResumeC = min(vm.settings.manualThermalResumeC, max(25, $0 - 1))
-                            vm.persistAndSyncSettings()
+                        get: { draftPauseCState.wrappedValue ?? settings.manualThermalPauseC },
+                        set: { value in
+                            if isDraggingSliderState.wrappedValue {
+                                draftPauseCState.wrappedValue = value
+                            } else {
+                                draftPauseCState.wrappedValue = nil
+                                vm.settings.manualThermalPauseC = value
+                                vm.settings.manualThermalResumeC = min(vm.settings.manualThermalResumeC, max(25, value - 1))
+                                vm.persistAndSyncSettings()
+                            }
                         }
                     ),
-                    in: 32...45, step: 1
+                    in: 32...45, step: 1,
+                    onEditingChanged: { editing in
+                        isDraggingSliderState.wrappedValue = editing
+                        if !editing, let picked = draftPauseCState.wrappedValue {
+                            draftPauseCState.wrappedValue = nil
+                            vm.settings.manualThermalPauseC = picked
+                            vm.settings.manualThermalResumeC = min(vm.settings.manualThermalResumeC, max(25, picked - 1))
+                            vm.persistAndSyncSettings()
+                        }
+                    }
                 )
-                row("충전 재개 온도", vm.formatTemperature(settings.effectivePolicy.thermalResumeC, decimals: 0))
+                row("충전 재개 온도", vm.formatTemperature(shownResumeC, decimals: 0))
+                    .help("충전이 멈춘 뒤 배터리가 이 온도 이하로 식으면 충전을 다시 시작합니다.")
                 Slider(
                     value: Binding(
-                        get: { settings.effectivePolicy.thermalResumeC },
-                        set: {
-                            vm.settings.manualThermalResumeC = $0
-                            vm.persistAndSyncSettings()
+                        get: { draftResumeCState.wrappedValue ?? settings.effectivePolicy.thermalResumeC },
+                        set: { value in
+                            if isDraggingSliderState.wrappedValue {
+                                draftResumeCState.wrappedValue = value
+                            } else {
+                                draftResumeCState.wrappedValue = nil
+                                vm.settings.manualThermalResumeC = value
+                                vm.persistAndSyncSettings()
+                            }
                         }
                     ),
-                    in: 25...max(26, settings.manualThermalPauseC - 1), step: 1
+                    in: 25...max(26, settings.manualThermalPauseC - 1), step: 1,
+                    onEditingChanged: { editing in
+                        isDraggingSliderState.wrappedValue = editing
+                        if !editing, let picked = draftResumeCState.wrappedValue {
+                            draftResumeCState.wrappedValue = nil
+                            vm.settings.manualThermalResumeC = picked
+                            vm.persistAndSyncSettings()
+                        }
+                    }
                 )
             }
         }
         .font(.caption)
     }
 
-    private func presetButton(_ title: String, upper: Int, lower: Int) -> some View {
+    private func presetButton(_ title: String, upper: Int, lower: Int, tip: String) -> some View {
         let selected = vm.settings.manualUpperLimit == upper
         return Button(title) {
+            draftUpperState.wrappedValue = nil
+            draftSailingState.wrappedValue = nil
             vm.applyQuickProfile(upper: upper, sailingLower: lower)
         }
         .buttonStyle(.bordered)
         .tint(selected ? .green : .secondary)
         .controlSize(.mini)
         .frame(maxWidth: .infinity)
+        .help(tip)
     }
 
     private func row(_ title: String, _ value: String) -> some View {
@@ -376,13 +481,17 @@ struct BatteryTab: View {
                 .labelsHidden()
                 .controlSize(.mini)
                 .frame(width: 175)
+                .help("순간 전력 출렁임을 줄여 최근 5·15·30분 평균 소비 전력과 예상 사용 시간을 봅니다.")
             }
             HStack(spacing: 4) {
                 node("powerplug.fill", "충전기", adapterWatts)
+                    .help("어댑터에서 맥으로 실제 유입되는 전력(W)입니다.")
                 arrow(active: (adapterWatts ?? 0) > 0.5, "arrow.right")
                 node("laptopcomputer", "맥", sysWatts)
+                    .help("CPU·GPU·화면 등 맥 시스템 전체가 소비하는 전력(W)입니다.")
                 arrow(active: abs(batWatts) > 0.5, batWatts > 0 ? "arrow.right" : "arrow.left")
                 node("battery.75percent", batWatts > 0.5 ? "충전" : "배터리", abs(batWatts))
+                    .help("배터리로 충전되거나(→) 배터리에서 소모되는(←) 전력(W)입니다.")
             }
             if let mins = avgRemaining {
                 let text = mins < 60 ? "\(mins)분" : "\(mins / 60)시간 \(mins % 60)분"
@@ -424,6 +533,7 @@ struct BatteryTab: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.mini)
+                .help("최근 7일 잔량·온도·전력 추이 또는 일별 배터리 수명 장기 추이를 전환해 봅니다.")
                 Button {
                     vm.exportHistoryCSV()
                 } label: {
@@ -591,6 +701,7 @@ struct BatteryTab: View {
                 .labelsHidden()
                 .controlSize(.mini)
                 .frame(width: 112)
+                .help("에너지 영향 표시 기준입니다. 낮음(5+)은 더 많은 앱을, 높음(30+)은 전력 소모가 큰 앱만 보여줍니다.")
                 Button {
                     energy.refreshNow(threshold: threshold, includeBackground: includeBg)
                 } label: {
@@ -612,6 +723,7 @@ struct BatteryTab: View {
             ))
             .font(.caption2)
             .controlSize(.mini)
+            .help("일반 앱(.app) 외에 시스템 데몬이나 CLI 도구 같은 백그라운드 프로세스도 목록에 포함합니다.")
 
             if let rows = energy.rows, !rows.isEmpty {
                 ForEach(rows) { row in
@@ -655,18 +767,23 @@ struct BatteryTab: View {
             Group {
                 if let hardware = snapshot.hardwarePercentage {
                     row("하드웨어 잔량", String(format: "%.1f%%", hardware))
+                        .help("macOS 보정 전 배터리 칩이 직접 보고하는 원시 충전 비율입니다.")
                 }
                 row(
                     "공식 용량 (수명)",
                     String(format: "%d / %d mAh (%.1f%%)", snapshot.maxCapacityMAh, snapshot.designCapacityMAh, snapshot.healthPercent)
                 )
+                .help("macOS 기준 최대 충전 용량 / 공장 설계 용량입니다.")
                 if let rawMax = snapshot.rawMaxCapacityMAh, let rawHealth = snapshot.rawHealthPercent,
                    rawMax != snapshot.maxCapacityMAh {
                     row("실측 원시 용량", String(format: "%d mAh (%.1f%%)", rawMax, rawHealth))
+                        .help("배터리 게이지의 비보정 최대 용량입니다. 공식 용량과 차이가 크면 보정을 권장합니다.")
                 }
                 row("전압 · 전류", String(format: "%.2fV · %+.2fA", snapshot.voltageV, snapshot.amperageA))
+                    .help("현재 배터리 팩 전압(V)과 충전(+)/방전(-) 전류(A)입니다.")
                 if let rated = snapshot.designCycleCount {
                     row("사이클 수명", "\(snapshot.cycleCount) / \(rated)회")
+                        .help("누적 사이클 횟수 / Apple 기준 설계 수명(\(rated)회)입니다.")
                 }
                 if let peak = snapshot.lifetimeMaxTempC {
                     let recRange = stats.minTemperatureC.flatMap { low in
@@ -675,11 +792,13 @@ struct BatteryTab: View {
                         }
                     } ?? ""
                     row("배터리 최고 온도", "\(vm.formatTemperature(peak, decimals: 0))\(recRange)")
+                        .help("배터리 칩이 출고 이후 기록한 역대 최고 온도입니다.")
                 } else if let low = stats.minTemperatureC, let high = stats.maxTemperatureC {
                     row("기록 온도 범위", "\(vm.formatTemperature(low, decimals: 0)) – \(vm.formatTemperature(high, decimals: 0))")
                 }
                 if let minV = snapshot.lifetimeMinVoltageV, let maxV = snapshot.lifetimeMaxVoltageV {
                     row("팩 전압 범위", String(format: "%.2fV – %.2fV", minV, maxV))
+                        .help("배터리 출고 이후 관측된 최저–최고 전압 범위입니다.")
                 }
                 row("마지막 완전 충전", vm.history.lastFullCharge.map {
                     $0.formatted(date: .abbreviated, time: .shortened)

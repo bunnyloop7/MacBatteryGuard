@@ -45,6 +45,7 @@ struct AutomationTab: View {
     private let editingIDState = State(initialValue: UUID?.none)
     private let isEditorOpenState = State(initialValue: false)
     private let copiedLinkState = State(initialValue: String?.none)
+    private let linksExpandedState = State(initialValue: false)
 
     private var draft: ScheduleRule {
         get { draftState.wrappedValue }
@@ -106,6 +107,7 @@ struct AutomationTab: View {
                 }
                 .controlSize(.small)
                 .fixedSize()
+                .help("자주 쓰는 출근·야간·보정 예약을 한 번에 추가합니다.")
                 Button(isEditorOpen ? "취소" : "추가") {
                     if isEditorOpen {
                         isEditorOpen = false
@@ -361,9 +363,12 @@ struct AutomationTab: View {
 
             HStack(spacing: 6) {
                 powerModeButton(.lowPower)
+                    .help("CPU·화면 전력을 아껴 배터리 사용 시간을 늘리고 발열을 낮춥니다.")
                 powerModeButton(.automatic)
+                    .help("macOS가 작업 부하에 맞춰 전력과 성능을 자동 조절합니다.")
                 if vm.powerCapabilities.supportsHighPower {
                     powerModeButton(.highPower)
+                        .help("팬 속도와 전력을 최대로 풀어 고부하 작업 성능을 극대화합니다(지원 모델).")
                 }
             }
             .disabled(!vm.helperConnected)
@@ -375,6 +380,7 @@ struct AutomationTab: View {
                 Text("충전기 연결 중").tag(LowPowerRule.onAdapter)
                 Text("배터리가 낮을 때").tag(LowPowerRule.belowLevel)
             }
+            .help("설정한 조건이 될 때 macOS 저전력 모드를 자동으로 켜거나 끕니다.")
             if vm.settings.extra.lowPower == .belowLevel {
                 Picker("저전력 기준 잔량", selection: vm.binding(\.extra.lowPowerLevel)) {
                     ForEach([10, 20, 30, 40, 50, 60], id: \.self) { Text("\($0)% 이하").tag($0) }
@@ -386,6 +392,7 @@ struct AutomationTab: View {
                     Text("충전기 연결 중").tag(HighPowerRule.onAdapter)
                     Text("항상").tag(HighPowerRule.always)
                 }
+                .help("충전기 연결 시 또는 항상 macOS 고성능 모드로 자동 전환합니다.")
             }
             if !vm.helperConnected { Note("확장 제어(Helper)를 설치하면 전원 모드를 직접 바꾸거나 자동 전환할 수 있습니다.") }
         }
@@ -408,40 +415,55 @@ struct AutomationTab: View {
 
     private var shortcutsSection: some View {
         Card {
-            Text("단축어 연결 (URL)")
-                .font(.caption.weight(.semibold))
-            Note("단축어 앱의 'URL 열기' 동작에 주소를 넣으면 시간·장소·Wi-Fi·집중모드 자동화와 연동됩니다. 주소를 눌러 복사하거나 오른쪽 버튼으로 바로 실행할 수 있습니다.")
-            ForEach(Self.links, id: \.1) { name, path in
-                let link = "macbatteryguard://\(path)"
-                HStack(spacing: 6) {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(link, forType: .string)
-                        copiedLink = link
-                    } label: {
-                        HStack {
-                            Text(name)
-                            Spacer()
-                            Text(copiedLink == link ? "복사됨" : link)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        if let url = URL(string: link) { vm.open(url) }
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.caption2)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("지금 실행")
-                }
-                .font(.caption)
+            HStack {
+                Text("단축어 연결 (URL)")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Button("단축어 앱 열기") { SystemShortcuts.openShortcutsApp() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .font(.caption2)
+                    .help("Apple 단축어 앱을 열어 시간·장소·Wi-Fi 자동화에 URL 열기 동작을 추가합니다.")
             }
+            Note("단축어 앱의 'URL 열기' 동작에 주소를 넣으면 장소·Wi-Fi·집중모드 자동화와 연동됩니다.")
+            DisclosureGroup("URL 주소 목록 (\(Self.links.count)개)", isExpanded: linksExpandedState.projectedValue) {
+                VStack(spacing: 5) {
+                    ForEach(Self.links, id: \.1) { name, path in
+                        let link = "macbatteryguard://\(path)"
+                        HStack(spacing: 6) {
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(link, forType: .string)
+                                copiedLink = link
+                            } label: {
+                                HStack {
+                                    Text(name)
+                                    Spacer()
+                                    Text(copiedLink == link ? "복사됨" : link)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("클릭하면 단축어용 URL 주소를 복사합니다.")
+
+                            Button {
+                                if let url = URL(string: link) { vm.open(url) }
+                            } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("이 동작을 지금 바로 실행합니다.")
+                        }
+                        .font(.caption)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(.caption)
         }
     }
 }

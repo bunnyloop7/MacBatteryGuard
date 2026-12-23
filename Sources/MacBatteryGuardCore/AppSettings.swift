@@ -44,6 +44,8 @@ public struct AgentAwakeSettings: Codable, Sendable, Equatable {
     /// Battery level that lets the Mac sleep again. 0 turns it off.
     public var lowBatteryStop: Int?
     public var stopsOnBattery: Bool?
+    /// When false, sleep prevention ignores both overheating and low-battery cutoffs. Defaults to true.
+    public var safetyAutoStop: Bool?
 
     public static let defaultLowBatteryStop = 20
     public static let defaultWatchedProcesses = CodingAgent.allCases.map(\.rawValue)
@@ -58,14 +60,19 @@ public struct AgentAwakeSettings: Codable, Sendable, Equatable {
         self.graceSeconds = graceSeconds
     }
 
+    public var isSafetyAutoStopEnabled: Bool { safetyAutoStop ?? true }
+
     /// Checked before anything keeps the Mac awake, most of all in a closed bag.
     public func block(percentage: Int, onBattery: Bool, overheated: Bool) -> AwakeBlock? {
-        if overheated { return .overheated }
-        guard onBattery else { return nil }
-        let limit = lowBatteryStop ?? Self.defaultLowBatteryStop
-        // 0% means the battery could not be read.
-        if percentage > 0, percentage <= limit { return .lowBattery(limit) }
-        return stopsOnBattery == true ? .unplugged : nil
+        if isSafetyAutoStopEnabled {
+            if overheated { return .overheated }
+            if onBattery {
+                let limit = lowBatteryStop ?? Self.defaultLowBatteryStop
+                // 0% means the battery could not be read.
+                if limit > 0, percentage > 0, percentage <= limit { return .lowBattery(limit) }
+            }
+        }
+        return onBattery && stopsOnBattery == true ? .unplugged : nil
     }
 }
 
@@ -202,6 +209,54 @@ public struct AppSettings: Codable, Sendable, Equatable {
         manualThermalResumeC = Self.autoOptimalPolicy.thermalResumeC
         manualCalibrationIntervalDays = Self.autoOptimalPolicy.calibrationIntervalDays
         magSafeLEDSync = Self.autoOptimalPolicy.magSafeLEDSync
+    }
+
+    /// Core protection alerts turned on by the one-click maximum-longevity preset.
+    public static let recommendedAlerts: Set<AlertKind> = [
+        .hot, .thermalPaused, .lowBattery, .calibrationDue, .slowCharger
+    ]
+
+    /// Applies the scientifically optimal settings across charging, sleep safety, power mode, and alerts.
+    public mutating func applyMaxLongevityPreset(now: Date = Date()) {
+        mode = .autoOptimal
+        resetManualToOptimal()
+        preferredLimit = 80
+        if lastCalibrationDate == nil { lastCalibrationDate = now }
+        agentAwake.safetyAutoStop = true
+        agentAwake.lowBatteryStop = AgentAwakeSettings.defaultLowBatteryStop
+        var ex = extra
+        ex.drainsToLimit = true
+        ex.pausesChargingAsleep = true
+        ex.topUpAutoCancelHours = 4
+        ex.afterMacOSCalibration = .dischargeToLimit
+        ex.keepsAwakeWhileDischarging = false
+        ex.allowsClamshellDischarge = false
+        ex.lowPower = .belowLevel
+        ex.lowPowerLevel = 20
+        ex.highPower = .unmanaged
+        ex.lowBatteryAlertLevel = 20
+        ex.hotAlertC = 40.0
+        ex.alerts.formUnion(Self.recommendedAlerts)
+        extras = ex
+    }
+
+    /// True when the maximum-longevity preset settings are active.
+    public func isMaxLongevityPresetActive(usesNativeLimit: Bool, nativeEffectiveLimit: Int?) -> Bool {
+        let ex = extra
+        let common = ex.topUpAutoCancelHours == 4
+            && agentAwake.isSafetyAutoStopEnabled
+            && (agentAwake.lowBatteryStop ?? AgentAwakeSettings.defaultLowBatteryStop) == 20
+        if usesNativeLimit {
+            return common && nativeEffectiveLimit == 80
+        }
+        return common
+            && mode == .autoOptimal
+            && ex.drainsToLimit != false
+            && ex.pausesChargingAsleep
+            && ex.afterMacOSCalibration == .dischargeToLimit
+            && ex.lowPower == .belowLevel
+            && ex.lowPowerLevel == 20
+            && ex.highPower == .unmanaged
     }
 
     /// Clamps imported or IPC-delivered settings into safe bounds before persisting or applying.

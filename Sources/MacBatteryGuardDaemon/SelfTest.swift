@@ -876,6 +876,32 @@ enum SelfTestRunner {
             "ChargeLimitKeeper snaps refused non-5% limit down to 5%, history throttles 100% writes, 0.1.x JSON decodes, and sanitize clamps",
             "\(String(describing: snappedTarget)) \(first100) \(fiveSecLater100) \(wild.manualUpperLimit)"
         )
+
+        // 9. Sleep safetyAutoStop override & one-click max-longevity preset
+        var forcedAwake = AgentAwakeSettings()
+        forcedAwake.safetyAutoStop = false
+        var forcedUnplug = forcedAwake
+        forcedUnplug.stopsOnBattery = true
+        var presetSettings = AppSettings(mode: .manual)
+        presetSettings.manualUpperLimit = 95
+        presetSettings.extra.pausesChargingAsleep = false
+        presetSettings.agentAwake.safetyAutoStop = false
+        let beforePreset = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: false, nativeEffectiveLimit: nil)
+        presetSettings.applyMaxLongevityPreset(now: now)
+        let afterPreset = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: false, nativeEffectiveLimit: nil)
+        let afterPresetNative = presetSettings.isMaxLongevityPresetActive(usesNativeLimit: true, nativeEffectiveLimit: 80)
+        check(
+            forcedAwake.block(percentage: 5, onBattery: true, overheated: true) == nil
+                && forcedUnplug.block(percentage: 5, onBattery: true, overheated: true) == .unplugged
+                && !beforePreset && afterPreset && afterPresetNative
+                && presetSettings.extra.topUpAutoCancelHours == 4
+                && presetSettings.extra.pausesChargingAsleep
+                && presetSettings.extra.lowPower == .belowLevel
+                && presetSettings.extra.lowPowerLevel == 20
+                && AppSettings.recommendedAlerts.isSubset(of: presetSettings.extra.alerts),
+            "safetyAutoStop=false runs through overheat/low battery, and one-click max-longevity preset configures all optimal guards",
+            "\(beforePreset) \(afterPreset) \(afterPresetNative)"
+        )
     }
 
     /// Runs the detector on made-up records in a temporary home folder.

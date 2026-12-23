@@ -265,3 +265,86 @@ final class GlobalHotkeyManager {
         }
     }
 }
+
+/// Runs bundled helper scripts directly via macOS's native administrator authorization prompt.
+enum HelperScriptRunner {
+    enum Outcome: Sendable {
+        case succeeded
+        case cancelled
+        case failed(String)
+    }
+
+    /// Resolves a script strictly inside the app bundle (after resolving symlinks) to prevent running arbitrary cwd files as root.
+    static func bundledScriptURL(named fileName: String) -> URL? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let bundleRoot = Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let candidate = resources.appendingPathComponent(fileName).resolvingSymlinksInPath().standardizedFileURL
+        guard candidate.path.hasPrefix(bundleRoot + "/"),
+              FileManager.default.isReadableFile(atPath: candidate.path) else {
+            return nil
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        return candidate
+    }
+
+    /// Passes the script path through `argv` and `quoted form of` so there is no shell interpolation.
+    static func runElevated(scriptURL: URL) -> Outcome {
+        guard FileManager.default.isReadableFile(atPath: scriptURL.path) else {
+            return .failed("설치 스크립트를 찾을 수 없습니다.")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = [
+            "-e", "on run argv",
+            "-e", "do shell script \"/bin/bash \" & quoted form of (item 1 of argv) with administrator privileges",
+            "-e", "end run",
+            scriptURL.path
+        ]
+        let stderrPipe = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = stderrPipe
+        do {
+            try process.run()
+        } catch {
+            return .failed("관리자 인증 창을 열지 못했습니다: \(error.localizedDescription)")
+        }
+        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if process.terminationStatus == 0 { return .succeeded }
+        let message = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.contains("-128") || message.localizedCaseInsensitiveContains("User canceled") {
+            return .cancelled
+        }
+        return .failed(message.isEmpty ? "실행이 완료되지 않았습니다 (코드 \(process.terminationStatus))." : message)
+    }
+}
+
+enum SystemShortcuts {
+    static func openNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func openBatterySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func openShortcutsApp() {
+        let appURL = URL(fileURLWithPath: "/System/Applications/Shortcuts.app")
+        if FileManager.default.fileExists(atPath: appURL.path) {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+        } else if let url = URL(string: "shortcuts://") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func revealInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+}

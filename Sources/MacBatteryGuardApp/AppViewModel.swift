@@ -26,13 +26,27 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var powerCapabilities: PowerModeCapabilities
     @Published private(set) var calibrationStartedAt: Date?
     @Published private(set) var isMacOSCalibrating = false
+    struct StatusBanner: Equatable {
+        enum Action: Equatable {
+            case revealFile(URL)
+            case undoPreset
+        }
+        let message: String
+        let action: Action?
+    }
+
     @Published private(set) var powerAverage = PowerRollingAverage()
     @Published private(set) var hotkeyWarning: String?
+    @Published private(set) var helperActionInProgress: HelperScript?
+    @Published private(set) var needsNotificationSettings = false
+    @Published private(set) var statusBanner: StatusBanner?
     @Published var lastError: String?
-    @Published var statusNotice: String?
     /// True while the battery drains although it should be charging.
     @Published private(set) var isSlowCharger = false
     @Published var launchAtLogin: Bool = false
+
+    private var settingsBeforePreset: AppSettings?
+    private var nativeLimitBeforePreset: Int?
 
     /// macOS 27+ keeps a charge limit itself, which the app can change without the helper.
     let supportsNativeLimit: Bool
@@ -332,7 +346,7 @@ final class AppViewModel: ObservableObject {
         sessionNotice = nil
         settings.agentAwake.session = AwakeSession(
             until: hours.map { Date().addingTimeInterval(Double($0) * 3600) },
-            includesLid: settings.agentAwake.coversLid ?? true
+            includesLid: true
         )
         persistAndSyncSettings()
     }
@@ -343,10 +357,102 @@ final class AppViewModel: ObservableObject {
         persistAndSyncSettings()
     }
 
-    func setCoversLid(_ covers: Bool) {
-        settings.agentAwake.coversLid = covers
-        settings.agentAwake.session?.includesLid = covers
+    func setSafetyAutoStop(_ enabled: Bool) {
+        settings.agentAwake.safetyAutoStop = enabled
         persistAndSyncSettings()
+    }
+
+    var isMaxLongevityPresetActive: Bool {
+        settings.isMaxLongevityPresetActive(
+            usesNativeLimit: usesNativeLimit,
+            nativeEffectiveLimit: nativeLimit?.effectiveLimit
+        )
+    }
+
+    func applyMaxLongevityPreset() {
+        lastError = nil
+        settingsBeforePreset = settings
+        nativeLimitBeforePreset = nativeLimit?.effectiveLimit
+        settings.applyMaxLongevityPreset()
+        notifier.requestPermission { [weak self] allowed in
+            self?.needsNotificationSettings = !allowed
+        }
+        if usesNativeLimit {
+            try? settingsStore.save(settings)
+            syncHotkeys()
+            updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
+            if nativeLimit?.effectiveLimit != 80 {
+                setNativeLimit(80)
+            }
+            showStatusBanner(
+                "수명 극대화 세팅 적용 완료 (80% 제한 · Top Up 자동복귀 · 보호 알림)",
+                action: .undoPreset,
+                duration: 8.0
+            )
+        } else {
+            persistAndSyncSettings()
+            showStatusBanner(
+                "수명 극대화 세팅 적용 완료 (70–80% Sailing · 36°C 발열보호 · 수면차단 · 20% 저전력)",
+                action: .undoPreset,
+                duration: 8.0
+            )
+        }
+    }
+
+    func undoMaxLongevityPreset() {
+        guard let previous = settingsBeforePreset else { return }
+        let prevLimit = nativeLimitBeforePreset
+        settingsBeforePreset = nil
+        nativeLimitBeforePreset = nil
+        settings = previous
+        if usesNativeLimit {
+            try? settingsStore.save(settings)
+            syncHotkeys()
+            updateAwake(workingAgents: settings.agentAwake.enabled ? awakeStatus.workingAgents : [])
+            if let prevLimit, prevLimit != nativeLimit?.effectiveLimit {
+                setNativeLimit(prevLimit)
+            }
+        } else {
+            persistAndSyncSettings()
+        }
+        showStatusBanner("이전 설정으로 되돌렸습니다.")
+    }
+
+    private static let knownConflictBundlePrefixes = [
+        "com.apphousekitchen.aldente",
+        "software.micropixels.batfi",
+        "com.appgineers.energiza",
+        "com.mhaeuser.battery-toolkit"
+    ]
+
+    func terminateConflictApps() {
+        let ownBundleID = Bundle.main.bundleIdentifier?.lowercased()
+        let targets = Set(conflicts.map { $0.lowercased() })
+        var requested: [NSRunningApplication] = []
+        for app in NSWorkspace.shared.runningApplications
+        where app.activationPolicy == .regular || app.activationPolicy == .accessory {
+            let bundleID = app.bundleIdentifier?.lowercased() ?? ""
+            if let ownBundleID, bundleID == ownBundleID { continue }
+            let name = app.localizedName?.lowercased() ?? ""
+            let bundleName = app.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() ?? ""
+            let matchesName = targets.contains(name) || targets.contains(bundleName)
+            let matchesID = Self.knownConflictBundlePrefixes.contains { bundleID.hasPrefix($0) }
+            if matchesName || matchesID {
+                if app.terminate() { requested.append(app) }
+            }
+        }
+        guard !requested.isEmpty else {
+            lastError = "백그라운드 Helper만 실행 중입니다. 해당 앱에서 Helper를 제거해 주세요."
+            return
+        }
+        showStatusBanner("충돌 앱 \(requested.count)개에 종료 요청을 보냈습니다.")
+        Task {
+            for _ in 0..<10 {
+                if requested.allSatisfy(\.isTerminated) { break }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            self.refresh()
+        }
     }
 
     private func updateAwake(workingAgents: [String]) {
@@ -575,7 +681,7 @@ final class AppViewModel: ObservableObject {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try history.exportCSV().write(to: url, atomically: true, encoding: .utf8)
-            showStatusNotice("배터리 기록을 CSV로 저장했습니다.")
+            showStatusBanner("배터리 기록을 CSV로 저장했습니다.", action: .revealFile(url), duration: 6.0)
         } catch {
             lastError = "기록 내보내기 실패: \(error.localizedDescription)"
         }
@@ -592,7 +698,7 @@ final class AppViewModel: ObservableObject {
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(settings)
             try data.write(to: url, options: .atomic)
-            showStatusNotice("설정을 파일로 내보냈습니다.")
+            showStatusBanner("설정을 파일로 내보냈습니다.", action: .revealFile(url), duration: 6.0)
         } catch {
             lastError = "설정 내보내기 실패: \(error.localizedDescription)"
         }
@@ -617,17 +723,18 @@ final class AppViewModel: ObservableObject {
             settings = loaded
             limitCheckPending = true
             persistAndSyncSettings()
-            showStatusNotice("설정을 복원했습니다.")
+            showStatusBanner("설정을 복원했습니다.")
         } catch {
             lastError = "설정 파일 형식이 올바르지 않습니다: \(error.localizedDescription)"
         }
     }
 
-    private func showStatusNotice(_ message: String) {
-        statusNotice = message
+    private func showStatusBanner(_ message: String, action: StatusBanner.Action? = nil, duration: Double = 3.5) {
+        let banner = StatusBanner(message: message, action: action)
+        statusBanner = banner
         Task {
-            try? await Task.sleep(for: .seconds(3.0))
-            if statusNotice == message { statusNotice = nil }
+            try? await Task.sleep(for: .seconds(duration))
+            if statusBanner == banner { statusBanner = nil }
         }
     }
 
@@ -654,8 +761,9 @@ final class AppViewModel: ObservableObject {
         if on {
             settings.extra.alerts.insert(kind)
             notifier.requestPermission { [weak self] allowed in
+                self?.needsNotificationSettings = !allowed
                 if !allowed {
-                    self?.lastError = "알림이 꺼져 있습니다. 시스템 설정 → 알림에서 MacBatteryGuard를 허용해 주세요."
+                    self?.lastError = "알림이 꺼져 있습니다. 시스템 설정에서 MacBatteryGuard 알림을 허용해 주세요."
                 }
             }
         } else {
@@ -702,8 +810,35 @@ final class AppViewModel: ObservableObject {
 
     @Published private(set) var copiedScript: HelperScript?
 
+    func runHelperScript(_ script: HelperScript) {
+        guard helperActionInProgress == nil else { return }
+        guard let url = HelperScriptRunner.bundledScriptURL(named: script.rawValue) else {
+            lastError = "앱 번들(/Applications/MacBatteryGuard.app)에서 실행할 때만 바로 설치할 수 있습니다. 터미널 명령 복사를 이용해 주세요."
+            return
+        }
+        helperActionInProgress = script
+        lastError = nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let outcome = HelperScriptRunner.runElevated(scriptURL: url)
+            await self?.finishHelperScript(script, outcome: outcome)
+        }
+    }
+
+    private func finishHelperScript(_ script: HelperScript, outcome: HelperScriptRunner.Outcome) {
+        helperActionInProgress = nil
+        switch outcome {
+        case .succeeded:
+            showStatusBanner(script == .install ? "확장 제어(Helper)를 설치했습니다." : "확장 제어(Helper)를 제거했습니다.")
+            refresh()
+        case .cancelled:
+            break
+        case .failed(let detail):
+            lastError = "Helper \(script == .install ? "설치" : "제거") 실패: \(detail)"
+        }
+    }
+
     func copyHelperCommand(_ script: HelperScript) {
-        let path = Bundle.main.resourceURL?.appendingPathComponent(script.rawValue).path ?? "scripts/\(script.rawValue)"
+        let path = HelperScriptRunner.bundledScriptURL(named: script.rawValue)?.path ?? "scripts/\(script.rawValue)"
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString("sudo bash \"\(path)\"", forType: .string)
         copiedScript = script
