@@ -71,14 +71,49 @@ private enum PopoverTab: CaseIterable {
     }
 }
 
+private struct HeaderHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct FooterHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 private struct PopoverContentView: View {
     @ObservedObject var vm: AppViewModel
     private let tab = State(initialValue: PopoverTab.battery)
+    private let screenHeightState = State(initialValue: PopoverContentView.activeScreenVisibleHeight())
+    private let headerHeightState = State(initialValue: CGFloat(190))
+    private let contentHeightState = State(initialValue: CGFloat(540))
+    private let footerHeightState = State(initialValue: CGFloat(42))
+
+    private static func activeScreenVisibleHeight() -> CGFloat {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        return screen?.visibleFrame.height ?? 900
+    }
+
+    private var popoverMaxHeight: CGFloat {
+        min(840, max(640, (screenHeightState.wrappedValue - 64).rounded(.down)))
+    }
+
+    private var scrollHeight: CGFloat {
+        let chrome = headerHeightState.wrappedValue + footerHeightState.wrappedValue + 2
+        let available = max(240, popoverMaxHeight - chrome)
+        return min(max(120, contentHeightState.wrappedValue), available)
+    }
 
     var body: some View {
         let l = vm.l
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
                 HeaderCard(vm: vm)
                 BannersSection(vm: vm)
                 Picker("Tab", selection: tab.projectedValue) {
@@ -86,21 +121,65 @@ private struct PopoverContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                switch tab.wrappedValue {
-                case .battery: BatteryTab(vm: vm)
-                case .awake: AwakeTab(vm: vm)
-                case .automation: AutomationTab(vm: vm)
-                case .settings: SettingsTab(vm: vm)
-                }
-                footer(l)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            .background(measureHeight(HeaderHeightKey.self))
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch tab.wrappedValue {
+                    case .battery: BatteryTab(vm: vm)
+                    case .awake: AwakeTab(vm: vm)
+                    case .automation: AutomationTab(vm: vm)
+                    case .settings: SettingsTab(vm: vm)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(measureHeight(ContentHeightKey.self))
+            }
+            .id(tab.wrappedValue)
+            .frame(height: scrollHeight)
+
+            Divider()
+
+            footer(l)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(measureHeight(FooterHeightKey.self))
+        }
+        .onPreferenceChange(HeaderHeightKey.self) { height in
+            if height > 0, abs(headerHeightState.wrappedValue - height) > 0.5 {
+                headerHeightState.wrappedValue = height
+            }
+        }
+        .onPreferenceChange(ContentHeightKey.self) { height in
+            if height > 0, abs(contentHeightState.wrappedValue - height) > 0.5 {
+                contentHeightState.wrappedValue = height
+            }
+        }
+        .onPreferenceChange(FooterHeightKey.self) { height in
+            if height > 0, abs(footerHeightState.wrappedValue - height) > 0.5 {
+                footerHeightState.wrappedValue = height
+            }
         }
         .environment(\.locale, vm.settings.extra.language.locale)
-        .frame(maxHeight: 640)
-        // A ScrollView has no height of its own, so the menu bar popup would collapse to a thin line.
+        // Gives the MenuBarExtra window an exact height matching sticky chrome + active scroll viewport.
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { vm.refresh() }
+        .onAppear {
+            screenHeightState.wrappedValue = Self.activeScreenVisibleHeight()
+            vm.refresh()
+        }
+    }
+
+    private func measureHeight<K: PreferenceKey>(_ key: K.Type) -> some View where K.Value == CGFloat {
+        GeometryReader { proxy in
+            Color.clear.preference(key: key, value: proxy.size.height)
+        }
     }
 
     private func footer(_ l: L10n) -> some View {
@@ -142,7 +221,6 @@ private struct PopoverContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .padding(.top, 2)
     }
 }
 
