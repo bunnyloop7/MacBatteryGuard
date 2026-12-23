@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsTab: View {
     @ObservedObject var vm: AppViewModel
+    private let helperExpandedState = State(initialValue: false)
     private let menuBarExpandedState = State(initialValue: false)
     private let alertsExpandedState = State(initialValue: false)
     private let sectionsExpandedState = State(initialValue: false)
@@ -36,19 +37,39 @@ struct SettingsTab: View {
 
     // MARK: - Helper
 
+    /// One line while the helper works. Its buttons matter only when it is missing or being replaced.
     private var helperSection: some View {
+        Card(tint: vm.helperConnected ? .green : .blue) {
+            if vm.helperConnected {
+                DisclosureGroup(isExpanded: helperExpandedState.projectedValue) {
+                    helperControls.padding(.top, 6)
+                } label: {
+                    helperTitle
+                }
+            } else {
+                helperTitle
+                helperControls
+            }
+        }
+    }
+
+    private var helperTitle: some View {
+        let l = vm.l
+        return HStack {
+            Label(l.helperTitle, systemImage: "lock.shield")
+                .font(.caption.weight(.semibold))
+                .help(l.helpHelperTitle)
+            Spacer()
+            Text(vm.helperConnected ? l.helperConnected : vm.helperOutdated ? l.helperOutdated : l.helperNotInstalled)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(vm.helperConnected ? .green : .secondary)
+        }
+    }
+
+    private var helperControls: some View {
         let l = vm.l
         let busy = vm.helperActionInProgress != nil
-        return Card(tint: vm.helperConnected ? .green : .blue) {
-            HStack {
-                Label(l.helperTitle, systemImage: "lock.shield")
-                    .font(.caption.weight(.semibold))
-                    .help(l.helpHelperTitle)
-                Spacer()
-                Text(vm.helperConnected ? l.helperConnected : vm.helperOutdated ? l.helperOutdated : l.helperNotInstalled)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(vm.helperConnected ? .green : .secondary)
-            }
+        return VStack(alignment: .leading, spacing: 8) {
             Note(vm.supportsNativeLimit ? l.helperNoteNative : l.helperNoteLegacy)
             HStack(spacing: 6) {
                 Button {
