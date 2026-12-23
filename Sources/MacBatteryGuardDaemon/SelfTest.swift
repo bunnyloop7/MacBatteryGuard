@@ -887,11 +887,12 @@ enum SelfTestRunner {
         presetSettings.extra.pausesChargingAsleep = false
         presetSettings.agentAwake.safetyAutoStop = false
         let savedBeforePreset = presetSettings
-        let beforeDesk = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        let beforeDesk = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, helperConnected: true)
         presetSettings.applyLongevityPreset(.desk60, hardwareHoldsLimitAsleep: true, now: now)
-        let deskActive = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
-        let deskNotPortable = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
-        let deskBlockedNative = !presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: true, nativeEffectiveLimit: 80)
+        let deskActive = presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true, helperConnected: true)
+        let deskNoHelper = !presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true, helperConnected: false)
+        let deskNotPortable = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true, helperConnected: true)
+        let deskBlockedNative = !presetSettings.isLongevityPresetActive(.desk60, usesNativeLimit: true, nativeEffectiveLimit: 80, helperConnected: false)
         // desk60 enforces 60% via Helper while keeping preferredLimit=80 only for macOS-native fallback
         let deskValues = presetSettings.effectivePolicy.upperLimit == 60
             && presetSettings.manualSailingLower == 50
@@ -901,13 +902,13 @@ enum SelfTestRunner {
         // Automatic calibration runs next to a preset: neither one switches the other off
         var deskAutoCal = presetSettings
         deskAutoCal.manualAutoCalibrationEnabled = true
-        let autoCalKeepsPreset = deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        let autoCalKeepsPreset = deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, helperConnected: true)
         deskAutoCal.applyLongevityPreset(.portable80, now: now)
         let presetKeepsAutoCal = deskAutoCal.manualAutoCalibrationEnabled && !presetSettings.manualAutoCalibrationEnabled
-            && deskAutoCal.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil)
+            && deskAutoCal.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, helperConnected: true)
         deskAutoCal.applyLongevityPreset(.desk60, now: now)
         deskAutoCal.manualUpperLimit = 65
-        let otherLimitEndsPreset = !deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil)
+        let otherLimitEndsPreset = !deskAutoCal.isLongevityPresetActive(.desk60, usesNativeLimit: false, nativeEffectiveLimit: nil, helperConnected: true)
         // Applying desk60 while Top Up or hold is active cancels override via resumeNormalCharging()
         var overrideEngine = BatteryPolicyEngine()
         overrideEngine.startTopUp()
@@ -921,13 +922,14 @@ enum SelfTestRunner {
         let undoRestores = restored.manualUpperLimit == 95 && !restored.agentAwake.isSafetyAutoStopEnabled
         // portable80: sleep pause off on macOS27/firmware-hysteresis, on for legacy SMC
         presetSettings.applyLongevityPreset(.portable80, hardwareHoldsLimitAsleep: true, now: now)
-        let portableActive = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true)
-        let portableNative80 = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 80)
-        let portableNative90 = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 90)
+        let portableActive = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true, helperConnected: true)
+        let portableNoHelper = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: true, helperConnected: false)
+        let portableNative80 = presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 80, helperConnected: false)
+        let portableNative90 = !presetSettings.isLongevityPresetActive(.portable80, usesNativeLimit: true, nativeEffectiveLimit: 90, helperConnected: false)
         var legacySMCPortable = AppSettings()
         legacySMCPortable.applyLongevityPreset(.portable80, hardwareHoldsLimitAsleep: false, now: now)
         let legacySMCSafeAsleep = legacySMCPortable.extra.pausesChargingAsleep == true
-            && legacySMCPortable.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: false)
+            && legacySMCPortable.isLongevityPresetActive(.portable80, usesNativeLimit: false, nativeEffectiveLimit: nil, hardwareHoldsLimitAsleep: false, helperConnected: true)
         // Legacy pre-i18n JSON (pausesChargingAsleep=true, no language) decodes cleanly to English
         let legacyPreI18nJSON = #"{"pausesChargingAsleep":true}"#
         let decodedPreI18n = try? JSONDecoder().decode(ExtraSettings.self, from: Data(legacyPreI18nJSON.utf8))
@@ -939,10 +941,10 @@ enum SelfTestRunner {
         check(
             forcedAwake.block(percentage: 5, onBattery: true, overheated: true) == nil
                 && forcedUnplug.block(percentage: 5, onBattery: true, overheated: true) == .unplugged
-                && !beforeDesk && deskActive && deskNotPortable && deskBlockedNative && deskValues
+                && !beforeDesk && deskActive && deskNoHelper && deskNotPortable && deskBlockedNative && deskValues
                 && autoCalKeepsPreset && presetKeepsAutoCal && otherLimitEndsPreset
                 && presetClearsTopUp && undoRestores
-                && portableActive && portableNative80 && portableNative90 && legacySMCSafeAsleep
+                && portableActive && portableNoHelper && portableNative80 && portableNative90 && legacySMCSafeAsleep
                 && presetSettings.extra.topUpAutoCancelHours == 4
                 && !presetSettings.extra.pausesChargingAsleep
                 && presetSettings.extra.lowPower == .belowLevel

@@ -31,11 +31,24 @@ private enum ActionKind: CaseIterable, Hashable {
         }
     }
 
+    var needsChargeControl: Bool {
+        switch self {
+        case .keepAwake, .allowSleep: return false
+        default: return true
+        }
+    }
+
     var needsHelper: Bool {
         switch self {
         case .pauseCharging, .discharge, .calibrate, .powerMode, .sailing: return true
         default: return false
         }
+    }
+
+    func isAvailable(canControlCharging: Bool, helperConnected: Bool) -> Bool {
+        if needsHelper { return helperConnected }
+        if needsChargeControl { return canControlCharging }
+        return true
     }
 
     init(from action: AutomationAction) {
@@ -113,11 +126,13 @@ struct AutomationTab: View {
                     .font(.caption.weight(.semibold))
                 Spacer()
                 Menu(l.templatesLabel) {
-                    Button(l.tplCommuteTopUp) {
-                        addTemplate(ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: Set(2...6)))
-                    }
-                    Button(l.tplNight80) {
-                        addTemplate(ScheduleRule(action: .setLimit(80), hour: 23, minute: 0, weekdays: Set(1...7)))
+                    if vm.canControlCharging {
+                        Button(l.tplCommuteTopUp) {
+                            addTemplate(ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: Set(2...6)))
+                        }
+                        Button(l.tplNight80) {
+                            addTemplate(ScheduleRule(action: .setLimit(80), hour: 23, minute: 0, weekdays: Set(1...7)))
+                        }
                     }
                     if vm.helperConnected {
                         Button(l.tplSundayCal) {
@@ -130,6 +145,7 @@ struct AutomationTab: View {
                         }
                     }
                 }
+                .disabled(!vm.canControlCharging)
                 .controlSize(.small)
                 .fixedSize()
                 .help(l.helpTemplates)
@@ -139,7 +155,7 @@ struct AutomationTab: View {
                         editingID = nil
                     } else {
                         editingID = nil
-                        draft = ScheduleRule(action: .topUp, hour: 7, minute: 0)
+                        draft = ScheduleRule(action: vm.canControlCharging ? .topUp : .keepAwake(hours: 3), hour: 7, minute: 0)
                         isEditorOpen = true
                     }
                 }
@@ -165,7 +181,10 @@ struct AutomationTab: View {
     private var editor: some View {
         let l = vm.l
         let kind = ActionKind(from: draft.action)
-        let availableKinds = ActionKind.allCases.filter { vm.helperConnected || !$0.needsHelper }
+        let isKindAvailable = kind.isAvailable(canControlCharging: vm.canControlCharging, helperConnected: vm.helperConnected)
+        let availableKinds = ActionKind.allCases.filter {
+            $0 == kind || $0.isAvailable(canControlCharging: vm.canControlCharging, helperConnected: vm.helperConnected)
+        }
         let dayNames = l.dayNames
         return VStack(alignment: .leading, spacing: 8) {
             Picker(l.actionLabel, selection: Binding(
@@ -196,6 +215,9 @@ struct AutomationTab: View {
                     .controlSize(.small)
                 }
             }
+            if !isKindAvailable {
+                Note(l.errNeedsHelper)
+            }
             HStack {
                 Note(draft.weekdays.isEmpty ? l.onceNote : "")
                 Spacer()
@@ -214,6 +236,7 @@ struct AutomationTab: View {
                     isEditorOpen = false
                     editingID = nil
                 }
+                .disabled(!isKindAvailable)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             }

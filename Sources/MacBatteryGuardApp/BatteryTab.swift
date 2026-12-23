@@ -72,18 +72,21 @@ struct BatteryTab: View {
         if vm.usesNativeLimit {
             nativeLimitSection
         } else if !vm.hasNoChargeControl {
-            Picker(l.modeLabel, selection: vm.binding(\.mode)) {
-                Text(l.modeAutoOptimal).tag(BatteryControlMode.autoOptimal)
-                Text(l.modeManual).tag(BatteryControlMode.manual)
+            VStack(alignment: .leading, spacing: 12) {
+                Picker(l.modeLabel, selection: vm.binding(\.mode)) {
+                    Text(l.modeAutoOptimal).tag(BatteryControlMode.autoOptimal)
+                    Text(l.modeManual).tag(BatteryControlMode.manual)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help(l.helpModePicker)
+                quickActions
+                if let stage = vm.decision?.calibrationStage, stage != .idle {
+                    calibrationProgressCard(stage: stage)
+                }
+                if vm.settings.mode == .manual { manualSection } else { autoSection }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .help(l.helpModePicker)
-            quickActions
-            if let stage = vm.decision?.calibrationStage, stage != .idle {
-                calibrationProgressCard(stage: stage)
-            }
-            if vm.settings.mode == .manual { manualSection } else { autoSection }
+            .disabled(!vm.helperConnected)
         }
 
         let hidden = vm.settings.extra.hiddenSections

@@ -106,8 +106,8 @@ struct HeaderCard: View {
                     title: l.presetDeskTitle,
                     icon: deskActive ? "checkmark.seal.fill" : "desktopcomputer",
                     active: deskActive,
-                    disabled: locked || vm.usesNativeLimit,
-                    help: vm.usesNativeLimit ? l.helpPresetDeskNeedsHelper : l.helpPresetDesk
+                    disabled: locked || !vm.helperConnected,
+                    help: vm.helperConnected ? l.helpPresetDesk : l.helpPresetDeskNeedsHelper
                 ) {
                     vm.applyLongevityPreset(.desk60)
                 }
@@ -115,13 +115,15 @@ struct HeaderCard: View {
                     title: l.presetPortableTitle,
                     icon: portableActive ? "checkmark.seal.fill" : "laptopcomputer",
                     active: portableActive,
-                    disabled: locked,
-                    help: l.helpPresetPortable
+                    disabled: locked || !vm.canControlCharging,
+                    help: vm.canControlCharging ? l.helpPresetPortable : l.helpPresetNeedsHelper
                 ) {
                     vm.applyLongevityPreset(.portable80)
                 }
             }
-            if vm.usesNativeLimit {
+            if !vm.canControlCharging {
+                Note(l.presetNeedsHelperInline)
+            } else if vm.usesNativeLimit {
                 Note(l.presetDeskNeedsHelperInline)
             }
         }

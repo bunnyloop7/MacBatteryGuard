@@ -18,6 +18,9 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ROOT_DIR/.build/release/MacBatteryGuard" "$MACOS_DIR/MacBatteryGuard"
 cp "$ROOT_DIR/.build/release/macbatteryguardd" "$MACOS_DIR/macbatteryguardd"
 cp "$ROOT_DIR/scripts/install-helper.sh" "$ROOT_DIR/scripts/uninstall-helper.sh" "$RESOURCES_DIR/"
+if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
+    cp "$ROOT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+fi
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,6 +38,8 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     </array>
     <key>CFBundleExecutable</key>
     <string>MacBatteryGuard</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.bunnyloop7.MacBatteryGuard</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -44,9 +49,9 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

@@ -278,7 +278,8 @@ public struct AppSettings: Codable, Sendable, Equatable {
         _ preset: LongevityPreset,
         usesNativeLimit: Bool,
         nativeEffectiveLimit: Int?,
-        hardwareHoldsLimitAsleep: Bool = true
+        hardwareHoldsLimitAsleep: Bool = true,
+        helperConnected: Bool
     ) -> Bool {
         let ex = extra
         let common = ex.topUpAutoCancelHours == 4
@@ -287,6 +288,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         if usesNativeLimit {
             return preset == .portable80 && common && nativeEffectiveLimit == 80
         }
+        guard helperConnected else { return false }
         let expectedPauseAsleep = (preset == .desk60) || !hardwareHoldsLimitAsleep
         let sharedHelper = common
             && ex.drainsToLimit != false

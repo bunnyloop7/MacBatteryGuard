@@ -124,18 +124,20 @@ struct SettingsTab: View {
         return Card {
             Text(l.chargingExtraTitle)
                 .font(.caption.weight(.semibold))
-            Picker("MagSafe LED", selection: Binding(
-                get: { vm.settings.ledMode(for: vm.capabilities?.chargeBackend ?? .unsupported) },
-                set: {
-                    vm.settings.extra.led = $0
-                    vm.persistAndSyncSettings()
+            if vm.capabilities?.supportsMagSafeLED == true {
+                Picker("MagSafe LED", selection: Binding(
+                    get: { vm.settings.ledMode(for: vm.capabilities?.chargeBackend ?? .unsupported) },
+                    set: {
+                        vm.settings.extra.led = $0
+                        vm.persistAndSyncSettings()
+                    }
+                )) {
+                    Text(l.ledSystem).tag(LEDMode.system)
+                    Text(l.ledStatus).tag(LEDMode.status)
+                    Text(l.ledOff).tag(LEDMode.off)
                 }
-            )) {
-                Text(l.ledSystem).tag(LEDMode.system)
-                Text(l.ledStatus).tag(LEDMode.status)
-                Text(l.ledOff).tag(LEDMode.off)
+                .help(l.helpLED)
             }
-            .help(l.helpLED)
             if vm.capabilities?.canDischarge == true {
                 Toggle(l.drainAboveLimit, isOn: Binding(
                     get: { vm.settings.extra.drainsToLimit ?? (vm.capabilities?.chargeBackend == .macOSLimit) },

@@ -198,6 +198,11 @@ extension AppViewModel {
         }
     }
 
+    /// True when this Mac can currently apply charge-limit changes (via macOS 27+ native limit or the Helper).
+    var canControlCharging: Bool {
+        usesNativeLimit || helperConnected
+    }
+
     /// Neither macOS nor the SMC offers a way in, so installing the helper would not help.
     var hasNoChargeControl: Bool {
         !supportsNativeLimit && (capabilities?.chargeBackend ?? .unsupported) == .unsupported
@@ -205,6 +210,13 @@ extension AppViewModel {
 }
 
 extension AutomationAction {
+    var needsChargeControl: Bool {
+        switch self {
+        case .keepAwake, .allowSleep: return false
+        default: return true
+        }
+    }
+
     var needsHelper: Bool {
         switch self {
         case .pauseCharging, .discharge, .calibrate, .lowPower, .highPower, .powerMode, .sailing:

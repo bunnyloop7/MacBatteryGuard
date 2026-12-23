@@ -103,6 +103,20 @@ struct L10n: Sendable {
           "适合每周仅拔电约1次的常驻桌面环境：50–60% Sailing、36°C过热保护、休眠时暂停充电、超限自动放电、60天校准提醒、Top Up 4小时自动恢复、20%低电量模式与核心提醒。长时间外出前点击Top Up即可。")
     }
 
+    var presetNeedsHelperInline: String {
+        t("Charge-limit presets require Helper on this macOS (install in Settings).",
+          "이 macOS에서는 충전 제한 프리셋에 Helper가 필요합니다(설정 탭에서 설치).",
+          "このmacOSでは充電制限プリセットにHelperが必要です（設定タブで導入）。",
+          "此macOS版本需安装Helper才能使用护电方案（在设置页安装）。")
+    }
+
+    var helpPresetNeedsHelper: String {
+        t("Install the root Helper in Settings to enable charge-limit control on macOS 26 and earlier.",
+          "macOS 26 이하에서 충전 제한을 제어하려면 설정 탭에서 Helper를 설치해 주세요.",
+          "macOS 26以前で充電制限を制御するには設定タブからHelperをインストールしてください。",
+          "在macOS 26及以下版本控制充电上限，请在设置页安装Helper。")
+    }
+
     var presetDeskNeedsHelperInline: String {
         t("Desk 60% requires Helper (install in Settings).",
           "상시 거치(60%)는 설정 탭에서 Helper 설치 후 사용할 수 있습니다.",

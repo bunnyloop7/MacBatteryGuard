@@ -71,7 +71,6 @@ final class AppViewModel: ObservableObject {
     private let agentMonitor = AgentActivityMonitor()
     /// Kept until the next session, so the user can see why the last one ended.
     private var sessionNotice: String?
-    private var previewEngine = BatteryPolicyEngine()
     private var timer: Timer?
     let menuBarItem = MenuBarItem()
     private var menuBarUpdates: AnyCancellable?
@@ -92,12 +91,14 @@ final class AppViewModel: ObservableObject {
     /// Sent one after another. The helper answers in parallel, so an older limit could arrive last.
     private var helperCommands: [HelperCommand] = []
     private var isSendingHelperCommands = false
+    /// Defers cold-start URL actions until the first helper status probe finishes.
+    private var hasCompletedInitialRefresh = false
+    private var pendingColdStartActions: [AutomationAction] = []
 
     init() {
         self.telemetry = BatteryTelemetryReader(smc: smc)
         let loaded = settingsStore.load()
         self.settings = loaded
-        self.previewEngine = BatteryPolicyEngine(lastCalibrationDate: loaded.lastCalibrationDate)
         self.powerCapabilities = PowerModeCapabilities.detect()
         self.powerMode = PowerModeState.current()
         self.snapshot = (try? telemetry.readSnapshot()) ?? BatterySnapshot(
@@ -241,9 +242,6 @@ final class AppViewModel: ObservableObject {
                 limitCheckPending = true
             }
             if let local = reading.localPowerMode, powerMode != local { powerMode = local }
-            if !supportsNativeLimit, let caps = capabilities {
-                decision = previewEngine.evaluate(snapshot: snapshot, settings: settings, capabilities: caps)
-            }
         }
 
         updateAwake(workingAgents: settings.agentAwake.enabled ? reading.workingAgents : [])
@@ -273,6 +271,12 @@ final class AppViewModel: ObservableObject {
         )
         let announcesTopUp = alerts.contains(.topUpComplete) && extra.alerts.contains(.topUpComplete)
         for alert in alerts where !(announcesTopUp && alert == .limitReached) { notify(alert) }
+        if !hasCompletedInitialRefresh {
+            hasCompletedInitialRefresh = true
+            let queued = pendingColdStartActions
+            pendingColdStartActions.removeAll()
+            for action in queued { perform(action) }
+        }
         runSchedule()
     }
 
@@ -381,6 +385,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func isLongevityPresetActive(_ preset: LongevityPreset) -> Bool {
+        guard canControlCharging else { return false }
         if isTopUpActive { return false }
         if let phase = decision?.phase, phase == .paused || phase == .discharging || phase == .calibrating {
             return false
@@ -389,12 +394,13 @@ final class AppViewModel: ObservableObject {
             preset,
             usesNativeLimit: usesNativeLimit,
             nativeEffectiveLimit: nativeLimit?.effectiveLimit,
-            hardwareHoldsLimitAsleep: hardwareHoldsLimitAsleep
+            hardwareHoldsLimitAsleep: hardwareHoldsLimitAsleep,
+            helperConnected: helperConnected
         )
     }
 
     func applyLongevityPreset(_ preset: LongevityPreset) {
-        if preset == .desk60 && usesNativeLimit {
+        if !canControlCharging || (preset == .desk60 && usesNativeLimit) {
             askForHelper()
             return
         }
@@ -417,7 +423,6 @@ final class AppViewModel: ObservableObject {
             let hadOverride = isTopUpActive || decision?.phase == .paused || decision?.phase == .discharging
             persistAndSyncSettings(clearsUndo: false)
             if hadOverride {
-                previewEngine.resumeNormalCharging()
                 sendHelperCommand(.resumeCharging)
             }
         }
@@ -517,11 +522,13 @@ final class AppViewModel: ObservableObject {
     }
 
     func setMode(_ mode: BatteryControlMode) {
+        guard helperConnected else { return askForHelper() }
         settings.mode = mode
         persistAndSyncSettings()
     }
 
     func resetManualToOptimal() {
+        guard helperConnected else { return askForHelper() }
         settings.resetManualToOptimal()
         settings.mode = .autoOptimal
         persistAndSyncSettings()
@@ -533,11 +540,13 @@ final class AppViewModel: ObservableObject {
         if usesNativeLimit {
             guard NativeChargeLimitClient.supportedRange.contains(percent) else { return askForHelper() }
             setNativeLimit(percent)
-        } else {
+        } else if helperConnected {
             settings.mode = .manual
             settings.manualUpperLimit = percent
             settings.manualSailingLower = min(settings.manualSailingLower, max(40, percent - 5))
             persistAndSyncSettings()
+        } else {
+            askForHelper()
         }
     }
 
@@ -559,9 +568,10 @@ final class AppViewModel: ObservableObject {
     func resumeCharging() {
         if usesNativeLimit {
             if settings.topUp != nil { toggleTopUp() }
-        } else {
-            previewEngine.resumeNormalCharging()
+        } else if helperConnected {
             sendHelperCommand(.resumeCharging)
+        } else {
+            askForHelper()
         }
     }
 
@@ -579,23 +589,20 @@ final class AppViewModel: ObservableObject {
             }
             return
         }
+        guard helperConnected else { return askForHelper() }
         if decision?.topUpActive == true {
-            previewEngine.cancelTopUp()
             sendHelperCommand(.cancelTopUp)
         } else {
-            previewEngine.startTopUp()
             sendHelperCommand(.startTopUp)
         }
     }
 
     func toggleCalibration() {
-        guard !usesNativeLimit else { return askForHelper() }
+        guard helperConnected else { return askForHelper() }
         clearPresetUndo()
         if decision?.calibrationStage != .idle && decision != nil {
-            previewEngine.cancelCalibration()
             sendHelperCommand(.cancelCalibration)
         } else {
-            previewEngine.startCalibration()
             sendHelperCommand(.startCalibration)
         }
     }
@@ -614,6 +621,10 @@ final class AppViewModel: ObservableObject {
             lastError = l.errUnknownURL(String(url.absoluteString.prefix(80)))
             return
         }
+        if !hasCompletedInitialRefresh, !helperConnected, FileManager.default.fileExists(atPath: ipc.socketPath) {
+            pendingColdStartActions.append(action)
+            return
+        }
         perform(action)
     }
 
@@ -621,7 +632,12 @@ final class AppViewModel: ObservableObject {
         lastError = nil
         switch action {
         case .setLimit(let percent): setLimit(percent)
-        case .autoOptimal: setMode(.autoOptimal)
+        case .autoOptimal:
+            if usesNativeLimit {
+                setLimit(80)
+            } else {
+                setMode(.autoOptimal)
+            }
         case .topUp: if !isTopUpActive { toggleTopUp() }
         case .normalCharging: resumeCharging()
         case .pauseCharging: pauseCharging()
@@ -632,7 +648,7 @@ final class AppViewModel: ObservableObject {
         case .powerMode(let level):
             setPowerMode(level)
         case .sailing(let on):
-            guard !usesNativeLimit else { return askForHelper() }
+            guard helperConnected else { return askForHelper() }
             settings.mode = .manual
             settings.manualSailingEnabled = on
             persistAndSyncSettings()
@@ -664,6 +680,7 @@ final class AppViewModel: ObservableObject {
             setLimit(upper)
             return
         }
+        guard helperConnected else { return askForHelper() }
         settings.mode = .manual
         settings.manualUpperLimit = upper
         settings.manualSailingEnabled = upper < 100
@@ -774,6 +791,10 @@ final class AppViewModel: ObservableObject {
             }
         }
         for rule in due {
+            if (rule.action.needsHelper && !helperConnected)
+                || (rule.action.needsChargeControl && !canControlCharging) {
+                continue
+            }
             perform(rule.action)
             notify(.schedule, detail: l.actionTitle(rule.action))
         }
