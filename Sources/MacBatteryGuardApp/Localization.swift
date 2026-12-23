@@ -714,7 +714,7 @@ struct L10n: Sendable {
     var helpAgentPrivacy: String { t("Reads only turn start/end markers on disk; never reads or stores conversation content.", "대화 내용은 읽지 않고 각 에이전트의 실행 상태 표시만 감지합니다.", "会話内容は読まず、ディスク上の実行開始・終了マーカーのみ検知します。", "仅检测磁盘上的运行状态标记，不读取或保存对话内容。") }
     var helpAgentChips: String { t("Highlighted green while an agent is actively running a prompt.", "초록색으로 켜진 에이전트가 현재 작업을 실행 중입니다.", "緑色で点灯しているエージェントが現在実行中です。", "绿色高亮表示该代理当前正在执行任务。") }
     var agentCoversLid: String { t("Keep awake with lid closed while working", "에이전트 작업 중 덮개를 닫아도 유지", "作業中は蓋を閉じても維持", "代理运行时合盖也保持唤醒") }
-    var helpAgentCoversLid: String { t("Allows coding agents to finish even when the lid is closed.", "코딩 에이전트가 자동으로 절전을 막는 동안 덮개를 닫아도 작업이 멈추지 않게 합니다.", "エージェント稼働中に蓋を閉じても処理が止まらないようにします。", "允许编程代理自动防休眠期间合盖继续运行。") }
+    var helpAgentCoversLid: String { t("Allows coding agents to finish with the lid closed. Turns off the built-in display immediately when no external monitor is attached.", "코딩 에이전트가 자동으로 절전을 막는 동안 덮개를 닫아도 작업이 멈추지 않게 합니다. 외장 모니터가 없으면 내장 화면을 즉시 끕니다.", "エージェント稼働中に蓋を閉じても処理が止まらないようにします。外部モニター未接続時は内蔵画面を即座に消灯します。", "允许编程代理自动防休眠期间合盖继续运行；未连接外接显示器时立即熄灭内置屏幕。") }
     var agentSafetyOffNote: String { t("Note: overheat/low-battery safety cutoff is disabled above, so agent auto-awake will not stop automatically either.", "주의: 위에서 과열·저배터리 자동 해제가 꺼져 있어 에이전트 작업 중에도 자동 중단되지 않습니다.", "注意：上で過熱・低残量自動解除がOFFのため、エージェント稼働中も自動停止しません。", "注意：上方已关闭过热/低电量自动停止，代理运行时也不会自动中断。") }
 
     var extraActionsTitle: String { t("Extra Actions", "추가 동작", "追加動作", "附加行为") }

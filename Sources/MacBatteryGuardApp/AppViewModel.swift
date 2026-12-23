@@ -125,9 +125,14 @@ final class AppViewModel: ObservableObject {
             MainActor.assumeIsolated { self?.checkLimitAfterWake() }
         }
         systemHooks.start { [weak self] in
-            guard let self else { return (false, false) }
-            return (self.settings.extra.locksWhenLidCloses && self.awakeStatus.isHoldingLid,
-                    self.settings.extra.mutesWhenDisplaySleeps)
+            guard let self else {
+                return SystemHooks.State(isHoldingLid: false, locksWhenLidCloses: false, mutesWhenDisplaySleeps: false)
+            }
+            return SystemHooks.State(
+                isHoldingLid: self.awakeStatus.isHoldingLid,
+                locksWhenLidCloses: self.settings.extra.locksWhenLidCloses,
+                mutesWhenDisplaySleeps: self.settings.extra.mutesWhenDisplaySleeps
+            )
         }
         syncHotkeys()
         // Runs after the change that announced itself.
@@ -508,6 +513,7 @@ final class AppViewModel: ObservableObject {
             holdLid: holdLidForDischarge || holdLidForAgents
         )
         if awakeStatus != status { awakeStatus = status }
+        systemHooks.checkLidState()
     }
 
     func setMode(_ mode: BatteryControlMode) {
@@ -878,7 +884,7 @@ final class AppViewModel: ObservableObject {
     /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
         hotkeys.unregisterAll()
-        systemHooks.restoreMuteIfNeeded()
+        systemHooks.stop()
         awakeGuard.stop()
         if historyDirty {
             try? history.save(to: historyURL)

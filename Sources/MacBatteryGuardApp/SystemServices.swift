@@ -43,28 +43,109 @@ final class LinkReceiver: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Locks the screen when the lid closes on a Mac that stays awake, and silences it while the display is off.
+private let lidInterestCallback: IOServiceInterestCallback = { refcon, _, _, _ in
+    guard let refcon else { return }
+    let hooks = Unmanaged<SystemHooks>.fromOpaque(refcon).takeUnretainedValue()
+    // Delivered on DispatchQueue.main via IONotificationPortSetDispatchQueue.
+    MainActor.assumeIsolated {
+        hooks.checkLidState()
+    }
+}
+
+/// Locks the screen when the lid closes on a Mac that stays awake, sleeps the built-in panel on lid close
+/// when no external monitor is attached, and silences audio while the display is off.
 @MainActor
 final class SystemHooks {
+    struct State {
+        let isHoldingLid: Bool
+        let locksWhenLidCloses: Bool
+        let mutesWhenDisplaySleeps: Bool
+    }
+
     private var observers: [NSObjectProtocol] = []
     private var didMute = false
+    private var isStopped = true
+    private var lidDisplay = LidDisplayState()
+    private var stateProvider: (@MainActor () -> State)?
+    private var notifyPort: IONotificationPortRef?
+    private var lidNotifier: io_object_t = 0
 
-    func start(_ wants: @escaping @MainActor () -> (lock: Bool, mute: Bool)) {
+    func start(_ stateProvider: @escaping @MainActor () -> State) {
+        stop()
+        self.stateProvider = stateProvider
+        isStopped = false
+        lidDisplay = LidDisplayState()
         let center = NSWorkspace.shared.notificationCenter
         observers = [
             center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    let (lock, mute) = wants()
-                    if lock, Self.isLidClosed { Self.lockScreen() }
-                    if mute, Self.setMuted(true) { self?.didMute = true }
+                    guard let self, !self.isStopped else { return }
+                    self.lidDisplay.onDisplaySlept()
+                    guard let state = self.stateProvider?() else { return }
+                    if state.locksWhenLidCloses && state.isHoldingLid && Self.isLidClosed { Self.lockScreen() }
+                    if state.mutesWhenDisplaySleeps, Self.setMuted(true) { self.didMute = true }
                 }
             },
             center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.restoreMuteIfNeeded()
+                    guard let self, !self.isStopped else { return }
+                    self.restoreMuteIfNeeded()
                 }
             }
         ]
+        startLidObserver()
+    }
+
+    func stop() {
+        isStopped = true
+        let center = NSWorkspace.shared.notificationCenter
+        observers.forEach { center.removeObserver($0) }
+        observers.removeAll()
+        if lidNotifier != 0 {
+            IOObjectRelease(lidNotifier)
+            lidNotifier = 0
+        }
+        if let port = notifyPort {
+            IONotificationPortDestroy(port)
+            notifyPort = nil
+        }
+        restoreMuteIfNeeded()
+    }
+
+    func checkLidState() {
+        guard !isStopped, let state = stateProvider?() else { return }
+        let topology = Self.displayTopology
+        if lidDisplay.shouldSleepDisplay(
+            isLidClosed: Self.isLidClosed,
+            isHoldingLid: state.isHoldingLid,
+            hasExternalDisplay: topology.hasExternal,
+            isBuiltinDisplayAwake: topology.builtinAwake
+        ) {
+            Self.sleepDisplayNow()
+        }
+    }
+
+    private func startLidObserver() {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != 0 else { return }
+        defer { IOObjectRelease(service) }
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+        var notifier: io_object_t = 0
+        let status = IOServiceAddInterestNotification(
+            port,
+            service,
+            kIOGeneralInterest,
+            lidInterestCallback,
+            Unmanaged.passUnretained(self).toOpaque(),
+            &notifier
+        )
+        if status == KERN_SUCCESS {
+            notifyPort = port
+            lidNotifier = notifier
+        } else {
+            IONotificationPortDestroy(port)
+        }
     }
 
     func restoreMuteIfNeeded() {
@@ -78,6 +159,42 @@ final class SystemHooks {
         defer { IOObjectRelease(service) }
         let value = IORegistryEntryCreateCFProperty(service, "AppleClamshellState" as CFString, nil, 0)
         return value?.takeRetainedValue() as? Bool ?? false
+    }
+
+    static var displayTopology: (hasExternal: Bool, builtinAwake: Bool) {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return (false, false) }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return (false, false) }
+        var hasExternal = false
+        var builtinAwake = false
+        for id in ids.prefix(Int(count)) {
+            if CGDisplayIsBuiltin(id) == 0 {
+                hasExternal = true
+            } else if CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0 {
+                builtinAwake = true
+            }
+        }
+        return (hasExternal, builtinAwake)
+    }
+
+    private static func sleepDisplayNow() {
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+            proc.arguments = ["displaysleepnow"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                if proc.terminationStatus != 0 {
+                    fputs("MacBatteryGuard: pmset displaysleepnow exited with \(proc.terminationStatus)\n", stderr)
+                }
+            } catch {
+                fputs("MacBatteryGuard: pmset displaysleepnow failed: \(error.localizedDescription)\n", stderr)
+            }
+        }
     }
 
     /// The call behind the menu's own Lock Screen item. There is no public one.

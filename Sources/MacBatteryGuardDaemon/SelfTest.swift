@@ -943,6 +943,30 @@ enum SelfTestRunner {
             "safetyAutoStop=false, desk60/portable80 presets (sleep-safe, Top Up cancel, native checks), and AppLanguage decoding work",
             "\(deskActive) \(deskValues) \(presetClearsTopUp) \(portableActive) \(legacySMCSafeAsleep) \(String(describing: decodedLang))"
         )
+
+        // 10. LidDisplayState condition-based display sleep with 30s cooldown, retry cap, accidental-wake recovery, and external-display guard
+        var lidState = LidDisplayState()
+        let firstSleep = lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now)
+        let cooldownBlocked = !lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(10))
+        let secondTry = lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(35))
+        let thirdTry = lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(70))
+        let cappedOut = !lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(110))
+        // Once display sleeps, an accidental wake while still closed can re-sleep after cooldown
+        lidState.onDisplaySlept()
+        let accidentalWakeSleep = lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(150))
+        // Opening lid resets state so next close fires immediately without waiting cooldown
+        let openReset = !lidState.shouldSleepDisplay(isLidClosed: false, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(155))
+        let nextCloseImmediate = lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(160))
+        let skipExternal = !lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: true, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(200))
+        let skipNotHeld = !lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: false, hasExternalDisplay: false, isBuiltinDisplayAwake: true, now: now.addingTimeInterval(200))
+        let skipAlreadyAsleep = !lidState.shouldSleepDisplay(isLidClosed: true, isHoldingLid: true, hasExternalDisplay: false, isBuiltinDisplayAwake: false, now: now.addingTimeInterval(200))
+        check(
+            firstSleep && cooldownBlocked && secondTry && thirdTry && cappedOut
+                && accidentalWakeSleep && openReset && nextCloseImmediate
+                && skipExternal && skipNotHeld && skipAlreadyAsleep,
+            "LidDisplayState sleeps built-in display on lid close with cooldown/retry cap, accidental-wake recovery, and external-display guard",
+            "\(firstSleep) \(cooldownBlocked) \(secondTry) \(thirdTry) \(cappedOut) \(accidentalWakeSleep) \(nextCloseImmediate)"
+        )
     }
 
     /// Runs the detector on made-up records in a temporary home folder.

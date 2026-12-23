@@ -61,3 +61,46 @@ public enum LidSleepHold {
         exit(0)
     }
 }
+
+/// Decides when to sleep the built-in display while the lid is closed and clamshell sleep is disabled.
+/// Condition-based with cooldown and retry cap so accidental wakes while closed are handled without looping.
+public struct LidDisplayState: Sendable, Equatable {
+    public static let cooldownSeconds: TimeInterval = 30
+    public static let maxAttemptsPerClose = 3
+
+    public private(set) var attemptsWhileClosed: Int = 0
+    public private(set) var lastAttemptAt: Date?
+
+    public init() {}
+
+    /// Resets the retry counter once the display actually enters sleep.
+    public mutating func onDisplaySlept() {
+        attemptsWhileClosed = 0
+    }
+
+    public mutating func shouldSleepDisplay(
+        isLidClosed: Bool,
+        isHoldingLid: Bool,
+        hasExternalDisplay: Bool,
+        isBuiltinDisplayAwake: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard isLidClosed else {
+            attemptsWhileClosed = 0
+            lastAttemptAt = nil
+            return false
+        }
+        guard isHoldingLid, !hasExternalDisplay, isBuiltinDisplayAwake else {
+            return false
+        }
+        guard attemptsWhileClosed < Self.maxAttemptsPerClose else {
+            return false
+        }
+        if let last = lastAttemptAt, now.timeIntervalSince(last) < Self.cooldownSeconds {
+            return false
+        }
+        attemptsWhileClosed += 1
+        lastAttemptAt = now
+        return true
+    }
+}
