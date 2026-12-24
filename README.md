@@ -2,6 +2,11 @@
 
 [English](#english) · [한국어](#한국어) · [日本語](#日本語) · [简体中文](#简体中文)
 
+<p>
+  <a href="https://github.com/bunnyloop7/MacBatteryGuard/releases/latest"><img src="https://img.shields.io/github/v/release/bunnyloop7/MacBatteryGuard?style=for-the-badge&logo=apple&label=Download&color=2da44e" alt="Download Latest Release" /></a>
+  <a href="https://buymeacoffee.com/bunnyloop"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee" /></a>
+</p>
+
 ---
 
 ## English
@@ -11,6 +16,11 @@ A free, open-source native SwiftUI macOS menu bar app for **Apple Silicon MacBoo
 - **100% local & open source (MIT):** Zero telemetry, zero network requests, no account or subscription.
 - **4-language UI:** English (default), 한국어, 日本語, 简体中文 — switchable live from the popover footer (`🌐`) or **Settings** (low-level OS/daemon hardware errors remain in system language/English).
 - **macOS 27+ ready:** Uses macOS's built-in charge limit (`80–100%` without root Helper; `50–100%` and full charging controls with the optional Root Helper).
+
+<p align="center">
+  <img src="Assets/screenshots/en-battery.png" alt="MacBatteryGuard Battery Tab (English)" width="340" />
+  <img src="Assets/screenshots/en-awake.png" alt="MacBatteryGuard Awake Tab (English)" width="340" />
+</p>
 
 ---
 
@@ -165,7 +175,9 @@ Targets the three main causes of Li-ion wear (**high voltage, high-temperature c
 ### Architecture & SMC Backends
 
 ```text
-Assets/AppIcon.icns         # Native macOS app icon
+Assets/
+├── AppIcon.icns            # Native macOS app icon
+└── screenshots/            # 4-language Retina UI screenshots (EN / KO / JA / ZH)
 Sources/
 ├── CSMC/                   # 80-byte C ABI AppleSMC struct definitions (_Static_assert verified)
 ├── MacBatteryGuardCore/    # NativeChargeLimit·RootChargeLimit (macOS 27+), SMCClient, BatteryTelemetry, BatteryPolicyEngine, AgentActivity, AgentAwakeGuard, LidSleepHold, Automation, IPC
@@ -193,6 +205,11 @@ scripts/
 - **100% 로컬 · 오픈소스(MIT):** 네트워크 통신·텔레메트리·계정·구독이 전혀 없습니다.
 - **4개국어 실시간 전환:** English(기본), 한국어, 日本語, 简体中文 — 팝오버 하단 `🌐` 메뉴 또는 **설정** 탭에서 재시작 없이 즉시 전환됩니다(OS·데몬 저수준 오류 문구는 시스템 언어·영문으로 표시됩니다).
 - **macOS 27+ 대응:** macOS 내장 충전 제한을 활용합니다(Helper 없이 `80–100%`, 선택 Helper 설치 시 `50–100%` 및 전체 고급 충전 제어).
+
+<p align="center">
+  <img src="Assets/screenshots/ko-battery.png" alt="MacBatteryGuard 배터리 탭 (한국어)" width="340" />
+  <img src="Assets/screenshots/ko-awake.png" alt="MacBatteryGuard 절전 방지 탭 (한국어)" width="340" />
+</p>
 
 ---
 
@@ -352,6 +369,11 @@ macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방�
 - **4言語ライブ切替:** English（既定）・한국어・日本語・简体中文 — 下部 `🌐` または**設定**タブから再起動なしで即切替。
 - **macOS 27+ 対応:** macOS 標準の充電上限を利用（Helper なしで `80–100%`、任意 Helper 導入で `50–100%` と全充電機能）。
 
+<p align="center">
+  <img src="Assets/screenshots/ja-battery.png" alt="MacBatteryGuard バッテリータブ (日本語)" width="340" />
+  <img src="Assets/screenshots/ja-awake.png" alt="MacBatteryGuard スリープ防止タブ (日本語)" width="340" />
+</p>
+
 ### クイックスタート（インストール）
 
 #### 方法 A: インストーラーをダウンロード（`.dmg`、推奨）
@@ -418,6 +440,11 @@ macOS 26 以下で Helper 未導入時は監視とスリープ防止のみ動作
 - **100% 本地运行：** 无联网、无遥测、无账号与订阅。
 - **4 语言实时切换：** English（默认）、한국어、日本語、简体中文 — 在底部 `🌐` 或**设置**页即时切换，无需重启。
 - **适配 macOS 27+：** 利用 macOS 内置充电上限（无需 Helper 即可 `80–100%`；安装可选 Helper 后解锁 `50–100%` 及全部高级充电控制）。
+
+<p align="center">
+  <img src="Assets/screenshots/zh-battery.png" alt="MacBatteryGuard 电池页 (简体中文)" width="340" />
+  <img src="Assets/screenshots/zh-awake.png" alt="MacBatteryGuard 防休眠页 (简体中文)" width="340" />
+</p>
 
 ### 快速开始（下载与安装）
 
