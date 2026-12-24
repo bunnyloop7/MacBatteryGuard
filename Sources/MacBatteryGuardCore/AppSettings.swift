@@ -203,6 +203,14 @@ public struct AppSettings: Codable, Sendable, Equatable {
         }
     }
 
+    public func startsCalibration(isDue: Bool, now: Date = Date()) -> Bool {
+        effectivePolicy.autoCalibrationEnabled && isDue && (extra.calibrationSnoozedUntil.map { now >= $0 } ?? true)
+    }
+
+    public mutating func snoozeCalibration(days: Int = 7, now: Date = Date()) {
+        extra.calibrationSnoozedUntil = now.addingTimeInterval(Double(days) * 86_400)
+    }
+
     /// macOS 27 already shows its own limit on the light, so the app changes it there only when asked to.
     public func ledMode(for backend: ChargeControlBackend) -> LEDMode {
         extra.led ?? (magSafeLEDSync && backend != .macOSLimit ? .status : .system)

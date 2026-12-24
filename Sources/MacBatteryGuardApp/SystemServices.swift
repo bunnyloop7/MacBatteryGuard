@@ -74,7 +74,7 @@ final class SystemHooks {
         stop()
         self.stateProvider = stateProvider
         isStopped = false
-        lidDisplay = LidDisplayState()
+        lidDisplay = LidDisplayState(isLidClosed: Self.isLidClosed)
         let center = NSWorkspace.shared.notificationCenter
         observers = [
             center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -114,9 +114,15 @@ final class SystemHooks {
 
     func checkLidState() {
         guard !isStopped, let state = stateProvider?() else { return }
+        let isLidClosed = Self.isLidClosed
+        if lidDisplay.shouldLock(
+            isLidClosed: isLidClosed, isHoldingLid: state.isHoldingLid, isEnabled: state.locksWhenLidCloses
+        ) {
+            Self.lockScreen()
+        }
         let topology = Self.displayTopology
         if lidDisplay.shouldSleepDisplay(
-            isLidClosed: Self.isLidClosed,
+            isLidClosed: isLidClosed,
             isHoldingLid: state.isHoldingLid,
             hasExternalDisplay: topology.hasExternal,
             isBuiltinDisplayAwake: topology.builtinAwake

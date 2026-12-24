@@ -71,6 +71,14 @@ public struct SMCCapabilities: Codable, Sendable, Equatable {
     /// With a limit below the charge, macOS runs the Mac from the battery even when plugged in.
     public var canDischarge: Bool { adapterBackend != .unsupported || chargeBackend == .macOSLimit }
 
+    public var holdFloor: Int? {
+        chargeBackend == .firmwareHysteresis ? SMCClient.firmwareInhibitWindow.upper : nil
+    }
+
+    public func holdTarget(for percent: Int) -> Int {
+        max(holdFloor ?? BatteryPolicyEngine.lowestLimit, min(100, percent))
+    }
+
     public func usingMacOSLimit() -> SMCCapabilities {
         SMCCapabilities(
             chargeBackend: .macOSLimit, adapterBackend: .unsupported,
@@ -134,6 +142,8 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
         "B0AC", "B0AV", "PPBR",
         "TB0T", "TB1T", "TB2T"
     ]
+
+    public static let firmwareInhibitWindow = (lower: 45, upper: 50)
 
     private let lock = NSLock()
     private var connection: io_connect_t = 0
@@ -369,8 +379,8 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
             } else {
                 // Use firmware hysteresis with minimal window below current charge via setFirmwareChargeLimit
                 try writeBytes("bfF0", bytes: [0x00])
-                try writeBytes("bfD0", bytes: Self.uint32LE(50))
-                try writeBytes("bfE0", bytes: Self.uint32LE(45))
+                try writeBytes("bfD0", bytes: Self.uint32LE(UInt32(Self.firmwareInhibitWindow.upper)))
+                try writeBytes("bfE0", bytes: Self.uint32LE(UInt32(Self.firmwareInhibitWindow.lower)))
                 try writeBytes("bfF0", bytes: [0x02])
             }
         case .macOSLimit, .unsupported:

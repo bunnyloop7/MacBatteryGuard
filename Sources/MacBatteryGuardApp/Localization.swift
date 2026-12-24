@@ -982,6 +982,12 @@ struct L10n: Sendable {
         }
         return t("Helper removal failed: \(detail)", "Helper 제거 실패: \(detail)", "Helper削除失敗: \(detail)", "Helper卸载失败：\(detail)")
     }
+    func errHoldTooLow(_ percent: Int) -> String {
+        t("This Mac's firmware cannot hold the battery below \(percent)%.",
+          "이 Mac의 펌웨어는 배터리를 \(percent)% 미만으로 유지할 수 없습니다.",
+          "このMacのファームウェアはバッテリーを\(percent)%未満で維持できません。",
+          "此Mac的固件无法将电量保持在\(percent)%以下。")
+    }
     var errHelperNoResponse: String { t("Helper did not respond.", "Helper가 응답하지 않습니다.", "Helperから応答がありません。", "Helper无响应。") }
     var errReadNativeLimit: String { t("Could not read macOS charge limit.", "macOS 충전 제한을 읽지 못했습니다.", "macOS充電上限を読み取れませんでした。", "无法读取macOS充电上限。") }
     func errNativeOverwritten(_ wanted: Int, _ actual: Int) -> String {
