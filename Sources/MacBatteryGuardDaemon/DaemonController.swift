@@ -4,7 +4,7 @@ import IOKit
 import IOKit.pwr_mgt
 import MacBatteryGuardCore
 
-let daemonVersion = "0.2.0"
+let daemonVersion = "0.2.2"
 
 final class DaemonController: @unchecked Sendable {
     private let lock = NSLock()
