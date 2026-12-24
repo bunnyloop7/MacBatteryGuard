@@ -61,7 +61,7 @@ struct HeaderCard: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 6) {
                         Text(l.healthSummary(vm.snapshot.healthPercent))
                             .help(l.helpHealth(vm.snapshot.designCapacityMAh, vm.snapshot.maxCapacityMAh))
                         Text(l.cycleSummary(vm.snapshot.cycleCount, rated: vm.snapshot.designCycleCount))
@@ -70,6 +70,7 @@ struct HeaderCard: View {
                             .help(l.helpBackend)
                     }
                     .font(.caption2)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(.tertiary)
                 }
                 .lineLimit(1)
