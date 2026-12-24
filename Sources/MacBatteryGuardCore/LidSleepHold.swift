@@ -70,8 +70,16 @@ public struct LidDisplayState: Sendable, Equatable {
 
     public private(set) var attemptsWhileClosed: Int = 0
     public private(set) var lastAttemptAt: Date?
+    private var wasLidClosed: Bool
 
-    public init() {}
+    public init(isLidClosed: Bool = false) {
+        wasLidClosed = isLidClosed
+    }
+
+    public mutating func shouldLock(isLidClosed: Bool, isHoldingLid: Bool, isEnabled: Bool) -> Bool {
+        defer { wasLidClosed = isLidClosed }
+        return isLidClosed && !wasLidClosed && isHoldingLid && isEnabled
+    }
 
     /// Resets the retry counter once the display actually enters sleep.
     public mutating func onDisplaySlept() {

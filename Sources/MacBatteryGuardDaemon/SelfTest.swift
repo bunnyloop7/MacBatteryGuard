@@ -980,6 +980,61 @@ enum SelfTestRunner {
             "LidDisplayState sleeps built-in display on lid close with cooldown/retry cap, accidental-wake recovery, and external-display guard",
             "\(firstSleep) \(cooldownBlocked) \(secondTry) \(thirdTry) \(cappedOut) \(accidentalWakeSleep) \(nextCloseImmediate)"
         )
+
+        var lidLock = LidDisplayState()
+        let lidSteps = [(true, true), (true, true), (false, true), (true, false), (true, true), (false, true), (true, true)]
+            .map { lidLock.shouldLock(isLidClosed: $0.0, isHoldingLid: $0.1, isEnabled: true) }
+        var closedAtLaunch = LidDisplayState(isLidClosed: true)
+        var lockOff = LidDisplayState()
+        check(
+            lidSteps == [true, false, false, false, false, false, true]
+                && !closedAtLaunch.shouldLock(isLidClosed: true, isHoldingLid: true, isEnabled: true)
+                && !lockOff.shouldLock(isLidClosed: true, isHoldingLid: true, isEnabled: false),
+            "Closing the lid while awake locks once, whether or not a display goes to sleep", "\(lidSteps)"
+        )
+
+        var autoCal = AppSettings()
+        autoCal.manualAutoCalibrationEnabled = true
+        let startsWhenDue = autoCal.startsCalibration(isDue: true, now: now)
+        autoCal.snoozeCalibration(now: now)
+        let day: TimeInterval = 86_400
+        check(
+            startsWhenDue && !autoCal.startsCalibration(isDue: true, now: now)
+                && !autoCal.startsCalibration(isDue: true, now: now.addingTimeInterval(6 * day))
+                && autoCal.startsCalibration(isDue: true, now: now.addingTimeInterval(7 * day))
+                && !autoCal.startsCalibration(isDue: false, now: now.addingTimeInterval(7 * day)),
+            "A cancelled automatic calibration waits a week instead of starting again", ""
+        )
+
+        let firmware = SMCCapabilities(
+            chargeBackend: .firmwareHysteresis, adapterBackend: .tahoeCHIE, supportsMagSafeLED: true, probedKeys: []
+        )
+        func heldLevels(_ target: Int) -> Set<Int> {
+            var engine = BatteryPolicyEngine()
+            engine.hold(at: firmware.holdTarget(for: target))
+            var level = 60
+            var isCharging = false
+            var levels: [Int] = []
+            for _ in 0..<120 {
+                let action = engine.evaluate(
+                    snapshot: makeSnapshot(pct: level, charging: isCharging), settings: AppSettings(), capabilities: firmware
+                ).action
+                if action == .forceDischarge {
+                    isCharging = false
+                    level -= 1
+                } else {
+                    if level < SMCClient.firmwareInhibitWindow.lower { isCharging = true }
+                    if level >= SMCClient.firmwareInhibitWindow.upper { isCharging = false }
+                    if isCharging { level += 1 }
+                }
+                levels.append(level)
+            }
+            return Set(levels.suffix(40))
+        }
+        check(
+            heldLevels(20) == [50] && heldLevels(55) == [55] && SimulatedMac.caps.holdTarget(for: 20) == 20,
+            "Firmware backend holds at a level it can keep instead of recharging below it", "\(heldLevels(20)) \(heldLevels(55))"
+        )
     }
 
     /// Runs the detector on made-up records in a temporary home folder.

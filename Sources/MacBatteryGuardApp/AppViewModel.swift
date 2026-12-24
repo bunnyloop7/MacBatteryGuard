@@ -304,6 +304,10 @@ final class AppViewModel: ObservableObject {
             }
             if !isNew { finishedCalibration = calibrated }
         }
+        if let snoozed = status.settings.extra.calibrationSnoozedUntil,
+           snoozed > settings.extra.calibrationSnoozedUntil ?? .distantPast {
+            saveSettings { $0.extra.calibrationSnoozedUntil = snoozed }
+        }
         guard isNew else { return }
         saveSettings {
             if supportsNativeLimit, !$0.extra.helperAdopted, let chosen = $0.preferredLimit, chosen != 80 {
@@ -327,7 +331,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func snoozeCalibration(days: Int = 7) {
-        settings.extra.calibrationSnoozedUntil = Date().addingTimeInterval(Double(days) * 86_400)
+        settings.snoozeCalibration(days: days)
         persistAndSyncSettings()
     }
 
@@ -561,6 +565,10 @@ final class AppViewModel: ObservableObject {
 
     private func hold(at percent: Int) {
         guard helperConnected else { return askForHelper() }
+        if let floor = capabilities?.holdFloor, percent < floor {
+            lastError = l.errHoldTooLow(floor)
+            return
+        }
         clearPresetUndo()
         sendHelperCommand(.hold(percent))
     }

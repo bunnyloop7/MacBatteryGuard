@@ -265,14 +265,15 @@ struct AutomationTab: View {
                 )
             }
         case .discharge(let percent):
+            let minTarget = vm.capabilities?.holdFloor ?? 20
             HStack {
                 Text(l.targetValue(percent)).monospacedDigit()
                 Slider(
                     value: Binding(
-                        get: { Double(percent) },
+                        get: { Double(max(minTarget, percent)) },
                         set: { draft.action = .discharge(Int($0)) }
                     ),
-                    in: 20...95, step: 5
+                    in: Double(minTarget)...95, step: 5
                 )
             }
         case .keepAwake(let hours):

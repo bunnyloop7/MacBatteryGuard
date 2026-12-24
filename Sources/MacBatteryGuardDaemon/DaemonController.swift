@@ -72,8 +72,7 @@ final class DaemonController: @unchecked Sendable {
         var decision = engine.evaluate(
             snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit
         )
-        if settings.effectivePolicy.autoCalibrationEnabled, decision.calibrationDue, !isSuspended,
-           settings.extra.calibrationSnoozedUntil.map({ Date() >= $0 }) ?? true,
+        if settings.startsCalibration(isDue: decision.calibrationDue), !isSuspended,
            snapshot.externalConnected, decision.calibrationStage == .idle, !decision.topUpActive,
            engine.holdTarget == nil, capabilities.canDischarge {
             engine.startCalibration()
@@ -85,6 +84,7 @@ final class DaemonController: @unchecked Sendable {
 
         if let completed = engine.lastCalibrationCompletedDate, completed != previousCalibration {
             settings.lastCalibrationDate = completed
+            settings.extra.calibrationSnoozedUntil = nil
             try? settingsStore.save(settings)
         }
 
@@ -221,6 +221,7 @@ final class DaemonController: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         lastAppContact = Date()
+        let wasCalibrating = engine.calibrationStage != .idle
 
         switch command {
         case .probe:
@@ -233,6 +234,9 @@ final class DaemonController: @unchecked Sendable {
             // The helper finishes calibrations while the app is closed, so its date can be newer.
             updated.lastCalibrationDate = [updated.lastCalibrationDate, settings.lastCalibrationDate]
                 .compactMap { $0 }.max()
+            updated.extra.calibrationSnoozedUntil = [
+                updated.extra.calibrationSnoozedUntil, settings.extra.calibrationSnoozedUntil
+            ].compactMap { $0 }.max()
             settings = updated
             lastPowerModeCheck = nil
             try? settingsStore.save(updated)
@@ -245,7 +249,7 @@ final class DaemonController: @unchecked Sendable {
         case .cancelCalibration:
             engine.cancelCalibration()
         case .hold(let percent):
-            engine.hold(at: max(BatteryPolicyEngine.lowestLimit, min(100, percent)))
+            engine.hold(at: capabilities.holdTarget(for: percent))
         case .resumeCharging:
             engine.resumeNormalCharging()
         case .setLowPower(let on):
@@ -271,6 +275,11 @@ final class DaemonController: @unchecked Sendable {
             restoreLocked()
             isSuspended = true
             return HelperResponse(ok: true, status: buildStatusLocked())
+        }
+        if wasCalibrating, engine.calibrationStage == .idle,
+           settings.startsCalibration(isDue: lastDecision?.calibrationDue == true) {
+            settings.snoozeCalibration()
+            try? settingsStore.save(settings)
         }
         isSuspended = false
         evaluateLocked()

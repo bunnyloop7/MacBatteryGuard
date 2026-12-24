@@ -147,7 +147,8 @@ struct BatteryTab: View {
         let isHeld = phase == .paused || phase == .discharging
         let isCalibrating = vm.decision.map { $0.calibrationStage != .idle } ?? false
         let limit = vm.settings.effectivePolicy.upperLimit
-        let levels = stride(from: 90, through: 20, by: -10).filter { $0 < vm.snapshot.percentage }
+        let levels = stride(from: 90, through: vm.capabilities?.holdFloor ?? 20, by: -10)
+            .filter { $0 < vm.snapshot.percentage }
         let canDrainToLimit = vm.snapshot.percentage > limit && limit >= 20
         return VStack(spacing: 6) {
             topUpButton
