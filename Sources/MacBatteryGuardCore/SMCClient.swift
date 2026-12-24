@@ -14,6 +14,8 @@ public enum ChargeControlBackend: String, Codable, Sendable {
     case tahoeCHTE
     /// Legacy Apple Silicon 1-byte charging inhibit keys (CH0B + CH0C)
     case legacyCH0BC
+    /// macOS 27+: the charge limit built into macOS, set to any level by the root helper
+    case macOSLimit
     /// No writable SMC charging keys detected
     case unsupported
 }
@@ -64,6 +66,16 @@ public struct SMCCapabilities: Codable, Sendable, Equatable {
         self.adapterBackend = adapterBackend
         self.supportsMagSafeLED = supportsMagSafeLED
         self.probedKeys = probedKeys
+    }
+
+    /// With a limit below the charge, macOS runs the Mac from the battery even when plugged in.
+    public var canDischarge: Bool { adapterBackend != .unsupported || chargeBackend == .macOSLimit }
+
+    public func usingMacOSLimit() -> SMCCapabilities {
+        SMCCapabilities(
+            chargeBackend: .macOSLimit, adapterBackend: .unsupported,
+            supportsMagSafeLED: supportsMagSafeLED, probedKeys: probedKeys
+        )
     }
 }
 
@@ -284,13 +296,13 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
                     )
                 }
             } catch SMCError.callFailed(_, let kr) where kr == notPrivileged {
-                // Key exists in SMC firmware but requires root (e.g. bfF0/bfD0/bfE0 on macOS 27+)
-                available.insert(key)
+                // Key exists but macOS refuses access (e.g. bfF0/bfD0/bfE0 on macOS 27+),
+                // so it must not count as usable.
                 snapshots.append(
                     SMCKeyInfoSnapshot(
                         key: key,
                         dataSize: 0,
-                        dataType: "root",
+                        dataType: "restricted",
                         valueHex: nil
                     )
                 )
@@ -361,7 +373,7 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
                 try writeBytes("bfE0", bytes: Self.uint32LE(45))
                 try writeBytes("bfF0", bytes: [0x02])
             }
-        case .unsupported:
+        case .macOSLimit, .unsupported:
             throw SMCError.unsupportedCapability("No supported charging control SMC keys found.")
         }
     }
@@ -422,12 +434,16 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
             try? disableFirmwareChargeLimit()
         case .tahoeCHTE, .legacyCH0BC:
             try? setChargingEnabled(true)
-        case .unsupported:
+        case .macOSLimit, .unsupported:
             break
         }
         if caps.supportsMagSafeLED {
             try? setMagSafeLED(.system)
         }
+    }
+
+    public func readMagSafeLED() -> UInt8? {
+        (try? readBytes("ACLC"))?.bytes.first
     }
 
     public func readBatteryTemperatureC() -> Double? {
@@ -455,6 +471,21 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
         guard !readings.isEmpty else { return nil }
         let avg = readings.reduce(0, +) / Double(readings.count)
         return (avg * 10.0).rounded() / 10.0
+    }
+
+    public func readFloat(_ key: String) -> Double? {
+        guard let (info, bytes) = try? readBytes(key), bytes.count == 4,
+              Self.decodeFourCC(info.dataType).trimmingCharacters(in: .whitespaces) == "flt" else { return nil }
+        let value = Double(Float(bitPattern: Self.decodeUInt32LE(bytes)))
+        return value.isFinite ? value : nil
+    }
+
+    /// Live battery current, positive while charging. IORegistry refreshes its copy only about once a minute.
+    public func readBatteryCurrentMA() -> Int? {
+        guard let (info, bytes) = try? readBytes("B0AC"), bytes.count == 2,
+              Self.decodeFourCC(info.dataType).trimmingCharacters(in: .whitespaces) == "si16"
+        else { return nil }
+        return Int(Int16(bitPattern: UInt16(bytes[0]) | (UInt16(bytes[1]) << 8)))
     }
 
     public func readFirmwareChargeLimit() -> (active: Bool, lower: Int, upper: Int)? {

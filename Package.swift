@@ -33,6 +33,7 @@ let package = Package(
             dependencies: ["MacBatteryGuardCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("Carbon"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("ServiceManagement")
             ]

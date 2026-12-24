@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "work/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-selftest:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check toolchain
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Run self-test suite
+        run: swift run macbatteryguardd selftest
+
+      - name: Build release app bundle & DMG
+        run: |
+          bash scripts/build-app.sh
+          bash scripts/package-release.sh --skip-build
+
+      - name: Verify bundle artifacts
+        run: |
+          test -x dist/MacBatteryGuard.app/Contents/MacOS/MacBatteryGuard
+          test -x dist/MacBatteryGuard.app/Contents/MacOS/macbatteryguardd
+          test -f dist/MacBatteryGuard.app/Contents/Resources/AppIcon.icns
+          test -f dist/MacBatteryGuard.app/Contents/Resources/install-helper.sh
+          test -f dist/MacBatteryGuard.app/Contents/Resources/uninstall-helper.sh
+          VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/MacBatteryGuard.app/Contents/Info.plist)"
+          echo "Packaged version: $VERSION"
+          test -f "dist/MacBatteryGuard-${VERSION}-arm64.dmg"
+          test -f "dist/MacBatteryGuard-${VERSION}-arm64.dmg.sha256"
+          (cd dist && shasum -a 256 -c "MacBatteryGuard-${VERSION}-arm64.dmg.sha256")

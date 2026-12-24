@@ -1,0 +1,341 @@
+import MacBatteryGuardCore
+import SwiftUI
+
+struct SettingsTab: View {
+    @ObservedObject var vm: AppViewModel
+    private let helperExpandedState = State(initialValue: false)
+    private let menuBarExpandedState = State(initialValue: false)
+    private let alertsExpandedState = State(initialValue: false)
+    private let sectionsExpandedState = State(initialValue: false)
+
+    var body: some View {
+        helperSection
+        languageSection
+        if vm.helperConnected { chargingOptions }
+        menuBarSection
+        alertsSection
+        hotkeysSection
+        sectionsSection
+        backupSection
+    }
+
+    // MARK: - Language
+
+    private var languageSection: some View {
+        let l = vm.l
+        return Card {
+            Picker(l.languageLabel, selection: vm.binding(\.extra.language)) {
+                ForEach(AppLanguage.allCases, id: \.self) { lang in
+                    Text(lang.nativeName).tag(lang)
+                }
+            }
+            .help(l.helpLanguage)
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    // MARK: - Helper
+
+    /// One line while the helper works. Its buttons matter only when it is missing or being replaced.
+    private var helperSection: some View {
+        Card(tint: vm.helperConnected ? .green : .blue) {
+            if vm.helperConnected {
+                DisclosureGroup(isExpanded: helperExpandedState.projectedValue) {
+                    helperControls.padding(.top, 6)
+                } label: {
+                    helperTitle
+                }
+            } else {
+                helperTitle
+                helperControls
+            }
+        }
+    }
+
+    private var helperTitle: some View {
+        let l = vm.l
+        return HStack {
+            Label(l.helperTitle, systemImage: "lock.shield")
+                .font(.caption.weight(.semibold))
+                .help(l.helpHelperTitle)
+            Spacer()
+            Text(vm.helperConnected ? l.helperConnected : vm.helperOutdated ? l.helperOutdated : l.helperNotInstalled)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(vm.helperConnected ? .green : .secondary)
+        }
+    }
+
+    private var helperControls: some View {
+        let l = vm.l
+        let busy = vm.helperActionInProgress != nil
+        return VStack(alignment: .leading, spacing: 8) {
+            Note(vm.supportsNativeLimit ? l.helperNoteNative : l.helperNoteLegacy)
+            HStack(spacing: 6) {
+                Button {
+                    vm.runHelperScript(.install)
+                } label: {
+                    Label(
+                        vm.helperActionInProgress == .install
+                            ? l.installing
+                            : (vm.helperConnected ? l.helperReinstall : l.helperInstall),
+                        systemImage: "arrow.down.circle"
+                    )
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+                .help(l.helpInstallHelper)
+
+                if vm.helperConnected || vm.helperOutdated {
+                    Button {
+                        vm.runHelperScript(.uninstall)
+                    } label: {
+                        Text(vm.helperActionInProgress == .uninstall ? l.uninstalling : l.helperRemove)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(busy)
+                    .help(l.helpRemoveHelper)
+                }
+
+                Spacer(minLength: 0)
+
+                Menu {
+                    Button(l.copyInstallCmd) { vm.copyHelperCommand(.install) }
+                    Button(l.copyUninstallCmd) { vm.copyHelperCommand(.uninstall) }
+                    Divider()
+                    Button(l.openMacBatterySettings) { SystemShortcuts.openBatterySettings() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(l.helpHelperMore)
+            }
+            .controlSize(.small)
+            .font(.caption)
+            if let copied = vm.copiedScript {
+                Note(copied == .install ? l.copiedInstallNote : l.copiedUninstallNote)
+            }
+        }
+    }
+
+    private var chargingOptions: some View {
+        let l = vm.l
+        return Card {
+            Text(l.chargingExtraTitle)
+                .font(.caption.weight(.semibold))
+            if vm.capabilities?.supportsMagSafeLED == true {
+                Picker("MagSafe LED", selection: Binding(
+                    get: { vm.settings.ledMode(for: vm.capabilities?.chargeBackend ?? .unsupported) },
+                    set: {
+                        vm.settings.extra.led = $0
+                        vm.persistAndSyncSettings()
+                    }
+                )) {
+                    Text(l.ledSystem).tag(LEDMode.system)
+                    Text(l.ledStatus).tag(LEDMode.status)
+                    Text(l.ledOff).tag(LEDMode.off)
+                }
+                .help(l.helpLED)
+            }
+            if vm.capabilities?.canDischarge == true {
+                Toggle(l.drainAboveLimit, isOn: Binding(
+                    get: { vm.settings.extra.drainsToLimit ?? (vm.capabilities?.chargeBackend == .macOSLimit) },
+                    set: {
+                        vm.settings.extra.drainsToLimit = $0
+                        vm.persistAndSyncSettings()
+                    }
+                ))
+                .help(l.helpDrainAbove)
+            }
+            Picker(l.topUpAutoCancel, selection: vm.binding(\.extra.topUpAutoCancelHours)) {
+                Text(l.topUpKeepUntilUnplug).tag(0)
+                Text(l.topUpAfterHours(2)).tag(2)
+                Text(l.topUpAfterHours(4)).tag(4)
+                Text(l.topUpAfterHours(8)).tag(8)
+            }
+            .help(l.helpTopUpAutoCancel)
+            if vm.capabilities?.chargeBackend == .macOSLimit {
+                Picker(l.afterMacOSCalLabel, selection: vm.binding(\.extra.afterMacOSCalibration)) {
+                    ForEach(AfterMacOSCalibrationAction.allCases, id: \.self) {
+                        Text(l.afterMacOSCalTitle($0)).tag($0)
+                    }
+                }
+                .help(l.helpAfterMacOSCal)
+            }
+            Toggle(l.pauseAsleep, isOn: vm.binding(\.extra.pausesChargingAsleep))
+                .help(l.helpPauseAsleep)
+            if vm.capabilities?.chargeBackend == .macOSLimit {
+                Toggle(l.pauseWithoutApp, isOn: vm.binding(\.extra.pausesChargingWithoutApp))
+                    .help(l.helpPauseNoApp)
+            }
+            Toggle(
+                l.autoCalToggle(vm.settings.effectivePolicy.calibrationIntervalDays),
+                isOn: Binding(
+                    get: { vm.settings.manualAutoCalibrationEnabled },
+                    set: { vm.setAutoCalibration($0) }
+                )
+            )
+            .help(l.helpAutoCal)
+            if vm.settings.mode == .manual {
+                Picker(l.calIntervalLabel, selection: vm.binding(\.manualCalibrationIntervalDays)) {
+                    ForEach([14, 30, 60, 90], id: \.self) { Text(l.daysCount($0)).tag($0) }
+                }
+                .help(l.helpCalInterval)
+            }
+            Note(l.powerOffCaveat)
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    // MARK: - Appearance
+
+    private var menuBarSection: some View {
+        let l = vm.l
+        return Card {
+            DisclosureGroup(l.menuBarSectionTitle, isExpanded: menuBarExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker(l.styleLabel, selection: vm.binding(\.extra.menuBarStyle)) {
+                        Text(l.styleIconPercent).tag(MenuBarStyle.iconAndPercent)
+                        Text(l.styleIcon).tag(MenuBarStyle.icon)
+                        Text(l.stylePercent).tag(MenuBarStyle.percent)
+                    }
+                    Toggle(l.showLimitMenuBar, isOn: vm.binding(\.extra.menuBarShowsLimit))
+                        .help(l.helpMBShowLimit)
+                    Toggle(l.showTempMenuBar, isOn: vm.binding(\.extra.menuBarShowsTemperature))
+                        .help(l.helpMBShowTemp)
+                    Toggle(l.showPowerMenuBar, isOn: vm.binding(\.extra.menuBarShowsPower))
+                        .help(l.helpMBShowPower)
+                    Toggle(l.showTimeMenuBar, isOn: vm.binding(\.extra.menuBarShowsTime))
+                        .help(l.helpMBShowTime)
+                    Toggle(l.showHardwarePct, isOn: vm.binding(\.extra.usesHardwarePercentage))
+                        .help(l.helpMBHardware)
+                    Toggle(l.useFahrenheit, isOn: vm.binding(\.extra.usesFahrenheit))
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    private var alertsSection: some View {
+        let l = vm.l
+        let count = vm.settings.extra.alerts.count
+        return Card {
+            DisclosureGroup(l.alertsSectionTitle(count), isExpanded: alertsExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(AlertKind.allCases, id: \.self) { kind in
+                        Toggle(label(kind), isOn: Binding(
+                            get: { vm.settings.extra.alerts.contains(kind) },
+                            set: { vm.setAlert(kind, $0) }
+                        ))
+                        .help(l.alertTip(kind))
+                    }
+                    Divider()
+                    Picker(l.alertLowThreshold, selection: vm.binding(\.extra.lowBatteryAlertLevel)) {
+                        ForEach([10, 15, 20, 25, 30], id: \.self) { Text(l.percentOrLess($0)).tag($0) }
+                    }
+                    Picker(l.alertHotThreshold, selection: vm.binding(\.extra.hotAlertC)) {
+                        ForEach([36.0, 38.0, 40.0, 42.0, 45.0], id: \.self) {
+                            Text(l.tempOrAbove(vm.formatTemperature($0, decimals: 0))).tag($0)
+                        }
+                    }
+                    Button(l.openMacNotifSettings) { SystemShortcuts.openNotificationSettings() }
+                        .buttonStyle(.link)
+                        .font(.caption2)
+                        .help(l.helpOpenNotif)
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    private func label(_ kind: AlertKind) -> String {
+        let l = vm.l
+        switch kind {
+        case .lowBattery:
+            return "\(l.alertTitle(kind)) (\(l.percentOrLess(vm.settings.extra.lowBatteryAlertLevel)))"
+        case .hot:
+            return "\(l.alertTitle(kind)) (\(l.tempOrAbove(vm.formatTemperature(vm.settings.extra.hotAlertC, decimals: 0))))"
+        default:
+            return l.alertTitle(kind)
+        }
+    }
+
+    private var hotkeysSection: some View {
+        let l = vm.l
+        return Card {
+            Toggle(l.globalHotkeysToggle, isOn: vm.binding(\.extra.globalHotkeysEnabled))
+                .font(.caption.weight(.semibold))
+                .help(l.helpGlobalHotkeys)
+            if vm.settings.extra.globalHotkeysEnabled {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(GlobalHotkeyManager.Shortcut.allCases, id: \.rawValue) { shortcut in
+                        Text(l.hotkeyLabel(shortcut))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let warning = vm.hotkeyWarning {
+                    Text(warning)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .font(.caption)
+    }
+
+    private var sectionsSection: some View {
+        let l = vm.l
+        let visibleCount = HomeSection.allCases.count - vm.settings.extra.hiddenSections.count
+        return Card {
+            DisclosureGroup(l.sectionsTitle(visibleCount, HomeSection.allCases.count), isExpanded: sectionsExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(HomeSection.allCases, id: \.self) { section in
+                        Toggle(l.homeSectionTitle(section), isOn: Binding(
+                            get: { !vm.settings.extra.hiddenSections.contains(section) },
+                            set: {
+                                if $0 {
+                                    vm.settings.extra.hiddenSections.remove(section)
+                                } else {
+                                    vm.settings.extra.hiddenSections.insert(section)
+                                }
+                                vm.persistAndSyncSettings()
+                            }
+                        ))
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .font(.caption)
+    }
+
+    private var backupSection: some View {
+        let l = vm.l
+        return Card {
+            Text(l.backupTitle)
+                .font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                Button(l.exportSettings) { vm.exportSettingsJSON() }
+                    .help(l.helpExportSettings)
+                Button(l.importSettings) { vm.importSettingsJSON() }
+                    .help(l.helpImportSettings)
+                Button(l.exportCSV) { vm.exportHistoryCSV() }
+                    .help(l.helpExportCSVBtn)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .font(.caption)
+        }
+    }
+}
