@@ -26,9 +26,23 @@ A free, open-source native SwiftUI macOS menu bar app for **Apple Silicon MacBoo
 
 ### Quick Start (Download & Install)
 
-#### Option A: Download Installer (`.dmg`, Recommended)
-
 > **Compatibility:** **Apple Silicon (`arm64`, M1–M4+) and macOS 14+ only.** Intel Macs are not supported.
+
+#### Option A: Install via Homebrew (Recommended)
+
+```zsh
+brew install --cask bunnyloop7/tap/macbatteryguard
+```
+
+- **First launch (ad-hoc signed build):** Releases are currently **ad-hoc signed** (not notarized with a paid Apple Developer ID yet). If macOS Gatekeeper blocks first launch, clear the quarantine flag once in Terminal:
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+- **Upgrade / Uninstall later:** `brew upgrade --cask macbatteryguard` · `brew uninstall --cask macbatteryguard` *(if you installed the optional Root Helper, remove it first in **Settings** before uninstalling)*.
+
+#### Option B: Download Installer (`.dmg`)
 
 Download the latest Apple Silicon `.dmg` (and optional `.sha256` checksum) from [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest):
 
@@ -51,7 +65,7 @@ xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
    - Click **Portable 80%** or **Desk 60%** in the top card.
    - To unlock `<80%` limits (including **Desk 60%**), Sailing, Heat Guard, discharge, calibration, MagSafe LED, and Power Modes — or to enable charge control on macOS 26 and earlier — click **Install Now** in **Settings** (or the top blue banner) and authorize once with Touch ID / admin password.
 
-#### Option B: Build from Source
+#### Option C: Build from Source
 
 Requires only **macOS Command Line Tools (Swift 6+)** — no full Xcode required.
 
@@ -159,7 +173,7 @@ Targets the three main causes of Li-ion wear (**high voltage, high-temperature c
 - **Signing roadmap:** Current `.dmg` releases are ad-hoc signed so anyone can inspect the code, verify SHA-256, or build from source. Paid Apple Developer ID signing, Apple notarization, and code-signature-verified helper IPC are planned for a future release.
 - **Uninstall completely:**
   1. Open **Settings → Extended Control (Helper) → Remove** (or run `sudo bash /Applications/MacBatteryGuard.app/Contents/Resources/uninstall-helper.sh`) — restores standard macOS charge limit and removes the LaunchDaemon.
-  2. Quit MacBatteryGuard and move `/Applications/MacBatteryGuard.app` to Trash.
+  2. Quit MacBatteryGuard and move `/Applications/MacBatteryGuard.app` to Trash (or run `brew uninstall --cask macbatteryguard` if installed via Homebrew).
   3. *(Optional)* Remove saved settings & history: `rm -rf ~/Library/Application\ Support/MacBatteryGuard`.
 
 ---
@@ -218,9 +232,23 @@ scripts/
 
 ### 빠른 시작 (다운로드 및 설치)
 
-#### 방법 A: 설치 파일 다운로드 (`.dmg`, 권장)
-
 > **지원 기기:** **Apple Silicon (`arm64`, M1–M4+) 및 macOS 14 이상 전용**입니다. Intel Mac은 지원하지 않습니다.
+
+#### 방법 A: Homebrew로 설치 (권장)
+
+```zsh
+brew install --cask bunnyloop7/tap/macbatteryguard
+```
+
+- **최초 실행 (ad-hoc 서명 빌드):** 현재 배포본은 유료 Apple Developer ID 공증 전 단계의 ad-hoc 서명 빌드입니다. 최초 실행 시 Gatekeeper 경고가 뜨면 터미널에서 아래 명령을 한 번만 실행합니다.
+
+```zsh
+xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
+```
+
+- **업데이트 / 제거:** `brew upgrade --cask macbatteryguard` · `brew uninstall --cask macbatteryguard` *(선택 Helper를 설치했다면 앱 제거 전에 **설정** 탭에서 Helper를 먼저 제거하세요)*.
+
+#### 방법 B: 설치 파일 다운로드 (`.dmg`)
 
 [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest)에서 최신 Apple Silicon용 `.dmg`(및 선택 `.sha256` 체크섬)를 내려받습니다.
 
@@ -243,7 +271,7 @@ xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
    - 상단 카드에서 **이동 겸용 (80%)** 또는 **상시 거치 (60%)** 를 클릭합니다.
    - 80% 미만 제한(**상시 거치 60%** 포함)·Sailing·발열 보호·방전·보정·MagSafe LED·전원 모드를 쓰거나 macOS 26 이하에서 충전 제한을 쓰려면 **설정** 탭(또는 상단 파란 배너)에서 **바로 설치**를 눌러 Touch ID 또는 관리자 암호로 Helper를 설치합니다.
 
-#### 방법 B: 소스에서 직접 빌드
+#### 방법 C: 소스에서 직접 빌드
 
 전체 Xcode 없이 **macOS Command Line Tools (Swift 6+)** 만으로 빌드됩니다.
 
@@ -351,7 +379,7 @@ macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방�
 - **서명·공증 계획:** 현재 `.dmg`는 유료 Apple Developer ID 등록 전 단계의 ad-hoc 서명 빌드입니다. `.dmg.sha256` 검증 또는 소스 직접 빌드를 이용할 수 있으며, 추후 Developer ID 등록 후 정식 서명·공증 및 호출자 코드서명 검증으로 업데이트될 예정입니다.
 - **완전 제거 방법:**
   1. **설정 → 확장 제어 (Helper) → 제거** 클릭(또는 `sudo bash /Applications/MacBatteryGuard.app/Contents/Resources/uninstall-helper.sh`) — macOS 기본 충전 제한을 복원하고 LaunchDaemon을 깨끗이 제거합니다.
-  2. 앱을 종료한 뒤 `/Applications/MacBatteryGuard.app`을 휴지통으로 이동합니다.
+  2. 앱을 종료한 뒤 `/Applications/MacBatteryGuard.app`을 휴지통으로 이동합니다(Homebrew로 설치한 경우 `brew uninstall --cask macbatteryguard`).
   3. *(선택)* 설정·기록 파일 삭제: `rm -rf ~/Library/Application\ Support/MacBatteryGuard`.
 
 ---
@@ -382,7 +410,15 @@ macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방�
 
 ### クイックスタート（インストール）
 
-#### 方法 A: インストーラーをダウンロード（`.dmg`、推奨）
+#### 方法 A: Homebrew でインストール（推奨）
+
+```zsh
+brew install --cask bunnyloop7/tap/macbatteryguard
+```
+
+初回起動時に Gatekeeper でブロックされた場合（ad-hoc 署名ビルドのため）、ターミナルで一度だけ `xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app` を実行してください。更新は `brew upgrade --cask macbatteryguard` です。
+
+#### 方法 B: インストーラーをダウンロード（`.dmg`）
 
 [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest) から最新の Apple Silicon 用 `.dmg` を取得します。
 
@@ -397,7 +433,7 @@ xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
 4. `/Applications/MacBatteryGuard.app` を起動し、左下の**ログイン時に起動**をオンにします。
 5. 上部カードで **携帯兼用 (80%)** または **常時接続 (60%)** を選択します。80% 未満制限・Sailing・発熱保護・放電・キャリブ・電源モードを使う場合（または macOS 26 以下）は、**設定**タブの**すぐインストール**から Touch ID／管理者パスワードで Helper を導入できます。
 
-#### 方法 B: ソースからビルド（Command Line Tools のみ・フル Xcode 不要）
+#### 方法 C: ソースからビルド（Command Line Tools のみ・フル Xcode 不要）
 
 ```zsh
 swift run macbatteryguardd probe
@@ -433,7 +469,7 @@ macOS 26 以下で Helper 未導入時は監視とスリープ防止のみ動作
 - **自動プロファイル・自動化・CLI・バックアップ:** 外部ディスプレイ・充電器出力・時間帯（深夜またぎ対応）による**自動プロファイル**（条件解除で自動復元）、曜日/時刻スケジュール、低電力/高出力自動切替（終了時復元）、ローカル CLI（`macbatteryguardd status|limit|auto|topup|pause|discharge|resume|calibrate|powermode [--json]`、アプリへ自動逆同期）、Apple ショートカット URL（`topup/90` 追加）、グローバルショートカット（`⌃⌥⌘T/P/A/L`）、JSON バックアップ／CSV 出力。
 
 ### アンインストール・注意事項
-- **アンインストール:** **設定 → 拡張制御 (Helper) → 削除**（または `sudo bash scripts/uninstall-helper.sh`）で標準充電へ戻してデーモンを削除し、`MacBatteryGuard.app` をゴミ箱へ移します。
+- **アンインストール:** **設定 → 拡張制御 (Helper) → 削除**（または `sudo bash scripts/uninstall-helper.sh`）で標準充電へ戻してデーモンを削除し、`MacBatteryGuard.app` をゴミ箱へ移します（Homebrew で導入した場合は `brew uninstall --cask macbatteryguard`）。
 - **競合アプリ:** `AlDente`・`BatFi`・`Energiza`・`Battery Toolkit`・`batt` との同時使用は避け、警告バナーの終了ボタンを使用してください。
 - **完全シャットダウン時:** Apple Silicon の仕様上、完全電源オフ中は充電上限を維持できません。
 
@@ -454,7 +490,15 @@ macOS 26 以下で Helper 未導入時は監視とスリープ防止のみ動作
 
 ### 快速开始（下载与安装）
 
-#### 方式 A：下载安装包（`.dmg`，推荐）
+#### 方式 A：通过 Homebrew 安装（推荐）
+
+```zsh
+brew install --cask bunnyloop7/tap/macbatteryguard
+```
+
+由于当前为 ad-hoc 签名版本，若首次打开被 Gatekeeper 拦截，在终端执行一次 `xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app` 即可。后续更新执行 `brew upgrade --cask macbatteryguard`。
+
+#### 方式 B：下载安装包（`.dmg`）
 
 前往 [**GitHub Releases**](https://github.com/bunnyloop7/MacBatteryGuard/releases/latest) 下载最新的 Apple Silicon `.dmg` 安装包：
 
@@ -469,7 +513,7 @@ xattr -dr com.apple.quarantine /Applications/MacBatteryGuard.app
 4. 启动 `/Applications/MacBatteryGuard.app`，并开启左下角**登录时启动**。
 5. 在顶部选择**移动兼顾 (80%)** 或**常驻电源 (60%)**；如需低于 80% 上限、Sailing、过热保护、放电、校准、电源模式（或使用 macOS 26 及以下系统），在**设置**页点击**立即安装**，通过触控 ID 或管理员密码安装 Helper。
 
-#### 方式 B：源码编译（仅需 Command Line Tools，无需完整 Xcode）
+#### 方式 C：源码编译（仅需 Command Line Tools，无需完整 Xcode）
 
 ```zsh
 swift run macbatteryguardd probe
@@ -505,7 +549,7 @@ cp -R dist/MacBatteryGuard.app /Applications/
 - **自动情景配置、定时、CLI 与备份：** 按外接显示器、充电器功率或时间段（支持跨午夜）自动切换上限并在条件解除后自动恢复原策略，定时任务与低电量/高功率自动切换（退出时自动还原），本地 CLI 控制（`macbatteryguardd status|limit|auto|topup|pause|discharge|resume|calibrate|powermode [--json]` 并与菜单栏应用双向同步），Apple 快捷指令 URL（新增 `topup/90`）、全局快捷键（`⌃⌥⌘T/P/A/L`）、JSON 备份与 CSV 导出。
 
 ### 卸载与注意事项
-- **完整卸载：** 在**设置 → 扩展控制 (Helper) → 卸载**（或执行 `sudo bash scripts/uninstall-helper.sh`）恢复默认充电限制并移除守护进程，随后将 `/Applications/MacBatteryGuard.app` 移至废纸篓。
+- **完整卸载：** 在**设置 → 扩展控制 (Helper) → 卸载**（或执行 `sudo bash scripts/uninstall-helper.sh`）恢复默认充电限制并移除守护进程，随后将 `/Applications/MacBatteryGuard.app` 移至废纸篓（通过 Homebrew 安装则运行 `brew uninstall --cask macbatteryguard`）。
 - **冲突应用：** 请勿与 `AlDente`、`BatFi`、`Energiza`、`Battery Toolkit`、`batt` 同时运行，可通过顶部横幅一键退出。
 - **完全关机限制：** 受 Apple Silicon 硬件机制限制，完全关机期间无法维持自定义充电上限。
 
