@@ -127,16 +127,31 @@ public final class NativeChargeLimitClient: @unchecked Sendable {
 
 // MARK: - Top Up
 
-/// A temporary charge to 100%. Saved with the settings so the previous limit survives an app restart.
+/// A temporary charge to a target level (default 100%). Saved with settings so the previous limit survives an app restart.
 public struct TopUpSession: Codable, Sendable, Equatable {
     public let restoreLimit: Int
+    public var targetPercent: Int
     public var reachedFull: Bool
     public var fullSince: Date?
 
-    public init(restoreLimit: Int, reachedFull: Bool = false, fullSince: Date? = nil) {
+    public init(
+        restoreLimit: Int,
+        targetPercent: Int = 100,
+        reachedFull: Bool = false,
+        fullSince: Date? = nil
+    ) {
         self.restoreLimit = restoreLimit
+        self.targetPercent = max(55, min(100, targetPercent))
         self.reachedFull = reachedFull
         self.fullSince = fullSince
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        restoreLimit = try box.decode(Int.self, forKey: .restoreLimit)
+        targetPercent = max(55, min(100, (try? box.decodeIfPresent(Int.self, forKey: .targetPercent)) ?? 100))
+        reachedFull = (try? box.decodeIfPresent(Bool.self, forKey: .reachedFull)) ?? false
+        fullSince = try? box.decodeIfPresent(Date.self, forKey: .fullSince)
     }
 
     public enum Step: Sendable, Equatable {
@@ -150,12 +165,15 @@ public struct TopUpSession: Codable, Sendable, Equatable {
         snapshot: BatterySnapshot,
         limit: NativeLimitState,
         autoCancelHours: Int = 0,
+        unplugConfirmed: Bool = true,
         now: Date = Date()
     ) -> Step {
-        guard limit.effectiveLimit == 100 else { return .superseded }
+        let effectiveTarget = max(55, min(100, targetPercent))
+        guard limit.effectiveLimit == effectiveTarget else { return .superseded }
         var session = self
-        session.reachedFull = reachedFull || snapshot.percentage >= 100 || snapshot.fullyCharged
-        if session.reachedFull && !snapshot.externalConnected { return .restore(restoreLimit) }
+        let reachedNow = snapshot.percentage >= effectiveTarget || (effectiveTarget >= 100 && snapshot.fullyCharged)
+        session.reachedFull = reachedFull || reachedNow
+        if session.reachedFull && !snapshot.externalConnected && unplugConfirmed { return .restore(restoreLimit) }
         if session.reachedFull && autoCancelHours > 0 {
             if session.fullSince == nil { session.fullSince = now }
             if let since = session.fullSince, now.timeIntervalSince(since) >= Double(autoCancelHours) * 3600.0 {
@@ -181,13 +199,22 @@ public enum NativeChargePhase: Sendable, Equatable {
     public init(snapshot: BatterySnapshot, limit: Int) {
         if !snapshot.externalConnected {
             self = .onBattery
-        } else if snapshot.isCharging {
-            // One point over is normal while charging settles at the limit.
+            return
+        }
+        let direction = snapshot.chargeDirection
+        if direction == .intoTheBattery {
             self = snapshot.percentage > limit + 1 ? .chargingPastLimit : .charging
         } else if snapshot.percentage >= 100 || snapshot.fullyCharged {
             self = .full
         } else if snapshot.percentage > limit {
-            self = .drainingToLimit
+            switch direction {
+            case .outOfTheBattery:
+                self = .drainingToLimit
+            case .intoTheBattery:
+                self = .chargingPastLimit
+            case .idle, .unknown:
+                self = .waiting
+            }
         } else if snapshot.percentage == limit {
             self = .holding
         } else {

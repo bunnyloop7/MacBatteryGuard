@@ -90,7 +90,7 @@ sudo bash scripts/uninstall-helper.sh
 
 On macOS 26 and earlier without the Helper, battery monitoring and sleep prevention remain active while charge-limit controls stay disabled until the Helper is installed. Intel Macs are not supported.
 
-> **Hardware verification scope (macOS 27.4, Apple Silicon):** Verified live on hardware: `80–85%` limits, Helper-assisted plugged-in `80%→75%` and `62%→60%` discharge & hold, pause, Sailing idle/refill, Heat Guard, Low Power Mode rules, MagSafe LED values, and coding-agent `caffeinate` auto-awake. Full `100%→15%→100%` calibration cycles, Top Up auto-cancel, post-macOS-calibration actions, High Power Mode switching, global hotkeys, clamshell discharge, sleep-charging pause, and macOS 26 or earlier SMC direct backends (`CHTE`/`CH0B`) were verified via release build and the 59-case self-test suite.
+> **Hardware verification scope (macOS 27.4, Apple Silicon):** Verified live on hardware: `80–85%` limits, Helper-assisted plugged-in `80%→75%` and `62%→60%` discharge & hold, pause, Sailing idle/refill, Heat Guard, Low Power Mode rules, MagSafe LED values, and coding-agent `caffeinate` auto-awake. Full `100%→15%→100%` calibration cycles, Top Up auto-cancel, post-macOS-calibration actions, High Power Mode switching, global hotkeys, clamshell discharge, sleep-charging pause, and macOS 26 or earlier SMC direct backends (`CHTE`/`CH0B`) were verified via release build and the 75-case self-test suite.
 
 ---
 
@@ -115,26 +115,29 @@ Targets the three main causes of Li-ion wear (**high voltage, high-temperature c
 
 #### 2. Manual Control, Discharge & Calibration (`Battery` Tab)
 - **Manual Mode:** Quick profiles (`Desk 60%`, `Rec 80%`, `Bal 90%`, `100%`), `1%`-precision slider + `−`/`+` buttons (`50–100%`), custom Sailing lower bound (`40–95%`), independent Heat Guard pause/resume temperatures, and **Reset to Auto**.
-- **Quick Actions:** **Top Up**, **Pause / Resume** (holds current level on adapter power), **Discharge** (drains to current limit or `20–90%` while plugged in), and **Calibrate**.
-- **4-Stage Plugged-In Calibration:** Runs `100% → 15% → 100% → limit` with a live progress card and elapsed timer. Sleep is automatically prevented while calibrating; unplugging pauses it and reconnecting resumes. Overdue reminder banners can be snoozed for 7 days, stopping an overdue automatic calibration postpones it for 7 days, and **After macOS Calibration** (Settings) controls what happens after macOS performs its own periodic 100% calibration.
-- **Monitoring:** **Power Flow** (`Charger → Mac → Battery`, Live / `5 / 15 / 30 min` averages + weak-charger alert), **Multi-Metric Charts** (`24h / 7d` Charge, Temp, Power + daily Health & Cycles up to 3 years), **Energy Impact Apps** (Low/Med/High filter, background toggle, Quit button), and **Battery & Charger Info** (official vs raw BMS capacity, pack peak temp/voltage, charger rating & firmware).
+- **Quick Actions:** **Top Up** (1-click `100%` or one-time `80% / 90% / 100%` target menu with 15s unplug glitch debounce), **Pause / Resume** (holds current level on adapter power), **Discharge** (drains to current limit or `20–90%` while plugged in), and **Calibrate**.
+- **4-Stage Plugged-In Calibration:** Runs `100% → 15% → 100% → limit` with a live progress card, elapsed timer, **Pause / Resume**, and crash/reboot state persistence (recovers safely in paused state). Sleep is automatically prevented while calibrating; unplugging pauses it and reconnecting resumes. Overdue reminder banners can be snoozed for 7 days, stopping an overdue automatic calibration postpones it for 7 days, and **After macOS Calibration** (Settings) controls what happens after macOS performs its own periodic 100% calibration.
+- **macOS 27 Reliability & Drift Protection:** Cross-checks `powerd` enforced limits and SMC `CHNC` / `PSTR` / `SBAP` live power readings to cleanly separate charging, discharging, and `0W` standby above limit, automatically nudges stalled charging, reapplies/alerts on sustained limit drift, and restores daemon-owned Power Modes on stop/uninstall.
+- **Monitoring & Background App Throttling:** **Power Flow** (`Charger → Mac → Battery`, Live / `5 / 15 / 30 min` averages + weak-charger alert), **Multi-Metric Charts** (`24h / 7d` Charge, Temp, Power + daily Health & Cycles up to 3 years), **Energy Impact Apps** (Low/Med/High filter, background toggle, 1-click **E-Core background throttling** on battery, Quit button), and **Battery & Charger Info** (official vs raw BMS capacity, pack peak temp/voltage, charger rating & firmware).
 
 #### 3. Sleep Prevention & Coding Agent Auto-Awake (`Awake` Tab)
 - **Manual Sleep Prevention (Lid-Closed Built In):** Choose `1–12h` or **Keep On** (indefinite). Uses `caffeinate -ims` + native IOKit lid-sleep hold (no Helper or root required). The screen turns off normally, the built-in display sleeps automatically when you close the lid without an external monitor, and normal sleep is restored automatically when stopped or on quit.
-- **Safety Auto-Stop (default ON):** Automatically turns off sleep prevention if the Mac overheats or battery drops to your cutoff (default `20%`). Uncheck to force running through heat/low battery (never store in a closed bag). Optional **Stop on unplug**.
-- **Coding Agent Auto-Awake:** Keeps CPU & network awake **only while a prompt is actively running** in **Codex, Claude Code, Antigravity, OpenCode, or Kiro** (desktop apps & CLIs; idle open apps are ignored). Optionally toggle **Keep awake with lid closed while working**.
+- **Safety Auto-Stop (default ON):** Automatically turns off sleep prevention if the Mac overheats or battery drops to your cutoff (default `20%`). Uncheck to force running through heat/low battery (never store in a closed bag). Optional **Stop on unplug** (with 15s dock-glitch debounce).
+- **Coding Agent & App/CPU Auto-Awake:** Keeps CPU & network awake **only while a prompt is actively running** in **Codex, Claude Code, Antigravity, OpenCode, or Kiro** (desktop apps & CLIs; idle open apps are ignored), or while any **watched app** is running / total **CPU load** stays above `30% / 50% / 70%` for 30s. Optionally toggle **Keep awake with lid closed while working**.
 - **Extra Actions:** Stay awake until charge limit, stay awake during discharge/calibration (+ clamshell support), lock screen on lid close while awake, mute audio while display is off.
 
-#### 4. Schedules, Power Modes, Shortcuts & Hotkeys (`Automate` & `Settings` Tabs)
+#### 4. Auto Profiles, Schedules, Power Modes, Shortcuts, CLI & Hotkeys (`Automate` & `Settings` Tabs)
+- **Auto Profiles:** Automatically switch charge limits/Sailing/Power Mode based on **external display**, **charger wattage**, or **time window** (including overnight ranges), and automatically restore your base policy when conditions end. Includes 1-click templates (`External Display → 60%`, `Night 23:00–07:00 → 80%`).
 - **Schedules:** Create weekday/daily/one-time rules or add 1-click templates (e.g. Weekday `07:00` Top Up, Overnight `23:00` `80%` limit, Weekend calibration). Missed rules run if the Mac wakes within 30 minutes. **Enable `Launch at login`** because schedules run while the app is open.
 - **Power Modes (Helper):** Switch directly between **Low Power**, **Automatic**, and **High Power** (supported MacBook Pro), or set automatic rules (`On Battery`, `Below Level`, `On Charger`, `Always`).
+- **Local CLI Control (`macbatteryguardd`):** Query status or control the running Helper from Terminal/scripts (all commands support `--json`, and changes sync back to the menu bar app): `status`, `limit <50-100>`, `auto`, `topup [55-100]`, `pause`, `discharge <20-95>`, `resume`, `calibrate [start|pause|resume|cancel]`, `powermode <auto|low|high>`.
 - **Apple Shortcuts URL Scheme:** In **Shortcuts**, add **Open URLs** and paste any action below (or copy/test directly inside the **Automate** tab):
 
 | Action | URL | Requires Helper? |
 | :--- | :--- | :--- |
 | Set Charge Limit (`50–100%`) | `macbatteryguard://limit/85` | `<80%` only (on macOS 27+) |
 | Auto-Optimal (`80%` on native) | `macbatteryguard://auto` | macOS ≤ 26 only |
-| Top Up (`100%`) / Resume Normal | `macbatteryguard://topup` · `macbatteryguard://normal` | macOS ≤ 26 only |
+| Top Up (`100%` or `55–100%`) / Resume Normal | `macbatteryguard://topup` · `macbatteryguard://topup/90` · `macbatteryguard://normal` | `<80%` or macOS ≤ 26 |
 | Pause / Discharge (`20–95%`) / Calibrate | `macbatteryguard://pause` · `macbatteryguard://discharge/60` · `macbatteryguard://calibrate` | Yes |
 | Power Modes | `macbatteryguard://lowpower/on\|off` · `highpower/on\|off` · `powermode/auto\|low\|high` | Yes |
 | Sailing Toggle | `macbatteryguard://sailing/on\|off` | Yes |
@@ -279,7 +282,7 @@ sudo bash scripts/uninstall-helper.sh
 
 macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방지 기능만 동작하며, 충전 제한 컨트롤은 Helper 설치 전까지 비활성 상태로 안전하게 잠깁니다. Intel Mac은 지원하지 않습니다.
 
-> **실제 맥 확인 범위 (macOS 27.4, Apple Silicon):** `80–85%` 제한, Helper를 통한 `80%→75%` 및 `62%→60%` 방전·유지, 일시정지, Sailing 대기·재충전, 발열 보호, 저전력 규칙, MagSafe LED 값, 코딩 에이전트 실행 중 `caffeinate` 자동 절전 방지를 실기 확인했습니다. 전체 `100%→15%→100%` 보정 사이클, Top Up 자동 해제, macOS 자동 보정 후속 동작, 고성능 모드 실전환, 전역 단축키, 클램쉘 방전, 수면 중 충전 중지, macOS 26 이하 SMC 직접 제어(`CHTE`/`CH0B`)는 릴리스 빌드 및 59개 셀프테스트로 검증했습니다.
+> **실제 맥 확인 범위 (macOS 27.4, Apple Silicon):** `80–85%` 제한, Helper를 통한 `80%→75%` 및 `62%→60%` 방전·유지, 일시정지, Sailing 대기·재충전, 발열 보호, 저전력 규칙, MagSafe LED 값, 코딩 에이전트 실행 중 `caffeinate` 자동 절전 방지를 실기 확인했습니다. 전체 `100%→15%→100%` 보정 사이클, Top Up 자동 해제, macOS 자동 보정 후속 동작, 고성능 모드 실전환, 전역 단축키, 클램쉘 방전, 수면 중 충전 중지, macOS 26 이하 SMC 직접 제어(`CHTE`/`CH0B`)는 릴리스 빌드 및 75개 셀프테스트로 검증했습니다.
 
 ---
 
@@ -304,26 +307,29 @@ macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방�
 
 #### 2. 수동 제어 · 방전 · 보정 · 모니터링 (`배터리` 탭)
 - **수동 세부 설정:** 빠른 프로파일(`거치 60%` · `추천 80%` · `균형 90%` · `100%`), `1%` 단위 슬라이더와 `−`/`+` 버튼(`50–100%`), Sailing 하한(`40–95%`), 발열 멈춤/재개 온도 개별 조절, **오토 최적값 복원**.
-- **빠른 동작:** **Top Up**, **일시정지 / 다시 충전**(현재 잔량 고정 후 어댑터 직결), **방전**(충전기 연결 상태에서 현재 제한 또는 `20–90%`까지 방전), **보정**.
-- **플러그인 4단계 보정:** `100% → 15% → 100% → 제한` 순서로 자동 진행되며 진행률 카드와 경과 시간이 표시됩니다. 보정 중에는 절전이 자동 방지되고, 충전기를 빼면 잠시 대기했다가 다시 꽂으면 이어집니다. 보정 주기 배너는 **7일 뒤 알림**으로 미룰 수 있고, 주기가 지나 자동으로 시작된 보정을 중지하면 7일 뒤로 미뤄지며, **설정** 탭에서 **macOS 자동 보정 후 동작**을 고를 수 있습니다.
-- **모니터링:** **전력 흐름**(실시간 및 `5/15/30분` 이동평균 + 저출력 충전기 경고), **다중 그래프**(`24시간/7일` 잔량·온도·전력 + 최대 3년 일별 수명·사이클 추이), **전력을 많이 쓰는 앱**(민감도 3단계·백그라운드 포함·종료 버튼), **배터리·충전기 상세 정보**(공식 용량 vs 원시 BMS 용량, 출고 후 최고 온도/전압, 어댑터 출력·펌웨어).
+- **빠른 동작:** **Top Up**(원클릭 `100%` 및 1회성 `80%·90%·100%` 목표 충전, 충전기 순간 분리 15초 유예), **일시정지 / 다시 충전**(현재 잔량 고정 후 어댑터 직결), **방전**(충전기 연결 상태에서 현재 제한 또는 `20–90%`까지 방전), **보정**.
+- **플러그인 4단계 보정:** `100% → 15% → 100% → 제한` 순서로 자동 진행되며 진행률 카드, 경과 시간, **일시정지 / 재개**, 상태 영속화(재시작 시 일시정지 상태로 안전 복구)를 지원합니다. 보정 중에는 절전이 자동 방지되고, 충전기를 빼면 잠시 대기했다가 다시 꽂으면 이어집니다. 보정 주기 배너는 **7일 뒤 알림**으로 미룰 수 있고, 주기가 지나 자동으로 시작된 보정을 중지하면 7일 뒤로 미뤄지며, **설정** 탭에서 **macOS 자동 보정 후 동작**을 고를 수 있습니다.
+- **macOS 27 실집행 검증 · 드리프트 보호:** `powerd` 실집행 한도와 SMC `CHNC`·`PSTR`·`SBAP` 실전력을 함께 검증해 상한 초과 시 충전·방전·`0W` 대기를 정확히 분리하고, 충전 고착 자동 재개 넛지, 제한 이탈 자동 재적용·경고, 종료 시 자동 전원 모드 원복을 수행합니다.
+- **모니터링 및 백그라운드 앱 스로틀링:** **전력 흐름**(실시간 및 `5/15/30분` 이동평균 + 저출력 충전기 경고), **다중 그래프**(`24시간/7일` 잔량·온도·전력 + 최대 3년 일별 수명·사이클 추이), **전력을 많이 쓰는 앱**(민감도 3단계·백그라운드 포함·배터리 모드 **효율 코어 스로틀링 토글**·종료 버튼), **배터리·충전기 상세 정보**(공식 용량 vs 원시 BMS 용량, 출고 후 최고 온도/전압, 어댑터 출력·펌웨어).
 
-#### 3. 절전 방지 및 코딩 에이전트 자동 절전 방지 (`절전 방지` 탭)
+#### 3. 절전 방지 및 코딩 에이전트·앱·CPU 자동 절전 방지 (`절전 방지` 탭)
 - **직접 절전 방지 (덮개 닫힘 통합):** `1–12시간` 또는 **계속 유지**를 누르면 화면은 평소처럼 꺼지고 **덮개를 닫아도** 작업이 계속됩니다(Helper·관리자 권한 불필요). 외장 모니터가 없으면 덮개를 닫을 때 내장 화면을 자동으로 끄며, 중지하거나 앱을 종료하면 macOS 기본 동작으로 복원됩니다.
-- **과열·저배터리 자동 해제(기본 켜짐):** 맥이 과열되거나 배터리가 기준(기본 `20%`) 이하로 떨어지면 자동으로 끕니다. 끝까지 실행해야 하면 체크를 해제할 수 있습니다(닫힌 가방 보관 금지). **충전기 빠지면 끄기**도 지원합니다.
-- **코딩 에이전트 자동 절전 방지:** **Codex, Claude Code, Antigravity, OpenCode, Kiro**(데스크톱 앱·CLI 모두 지원)가 **실제로 프롬프트를 실행하는 동안에만** 절전을 막습니다(켜 두기만 한 대기 상태 제외). 원하면 **에이전트 작업 중 덮개를 닫아도 유지**를 켤 수 있습니다.
+- **과열·저배터리 자동 해제(기본 켜짐):** 맥이 과열되거나 배터리가 기준(기본 `20%`) 이하로 떨어지면 자동으로 끕니다. 끝까지 실행해야 하면 체크를 해제할 수 있습니다(닫힌 가방 보관 금지). **충전기 빠지면 끄기**(15초 순간 분리 유예 포함)도 지원합니다.
+- **코딩 에이전트 · 앱 · CPU 자동 절전 방지:** **Codex, Claude Code, Antigravity, OpenCode, Kiro**가 **실제로 프롬프트를 실행하는 동안에만** 절전을 막거나, 등록한 **감시 앱**이 실행 중일 때 / 전체 **CPU 사용률**이 30초 이상 `30%·50%·70%`를 넘을 때 자동으로 절전을 방지합니다. 원하면 **작업 중 덮개를 닫아도 유지**를 켤 수 있습니다.
 - **추가 동작:** 충전 상한 도달까지 절전 방지, 방전·보정 중 절전 방지 및 클램쉘 허용, 절전 방지 중 덮개 닫을 때 화면 잠금, 화면 꺼짐 시 음소거.
 
-#### 4. 예약 · 전원 모드 · 단축어 · 전역 단축키 (`자동화` · `설정` 탭)
+#### 4. 자동 프로파일 · 예약 · 전원 모드 · 단축어 · CLI · 단축키 (`자동화` · `설정` 탭)
+- **자동 프로파일:** **외장 모니터 연결**, **충전기 출력(W)**, **시간 구간**(자정 넘김 포함)에 따라 충전 제한·Sailing·전원 모드를 자동 전환하고, 조건이 해제되면 원래 정책으로 자동 복귀합니다(`외장 모니터 연결 → 60%`, `야간 23:00–07:00 → 80%` 원클릭 템플릿 제공).
 - **예약:** 요일·시각별 자동 규칙 또는 1클릭 템플릿(평일 07:00 Top Up, 매일 23:00 80% 제한, 주말 보정 등)을 추가·수정합니다. 잠자기로 놓친 예약도 30분 내 깨어나면 실행됩니다. **예약은 앱이 실행 중일 때 동작하므로 하단의 `로그인 시 실행`을 켜 두세요.**
 - **전원 모드 (Helper):** **저전력 · 자동 · 고성능**(지원 MacBook Pro) 직접 전환 및 자동 규칙(`배터리 사용 중`, `기준 잔량 이하`, `충전기 연결 중`, `항상`).
+- **로컬 CLI 제어 (`macbatteryguardd`):** 터미널·스크립트에서 실행 중인 Helper를 직접 제어·조회할 수 있으며(`--json` 지원, 변경 사항은 메뉴바 앱에도 자동 역동기화): `status`, `limit <50-100>`, `auto`, `topup [55-100]`, `pause`, `discharge <20-95>`, `resume`, `calibrate [start|pause|resume|cancel]`, `powermode <auto|low|high>`.
 - **Apple 단축어 URL 연동:** Apple **단축어** 앱에서 **URL 열기** 동작에 아래 주소를 넣거나 **자동화** 탭에서 바로 복사·테스트할 수 있습니다.
 
 | 동작 | URL 주소 | Helper 필요 여부 |
 | :--- | :--- | :--- |
 | 충전 제한 설정 (`50–100%`) | `macbatteryguard://limit/85` | `80%` 미만만 필요 (macOS 27+) |
 | 오토 수명 최적화 (네이티브 `80%`) | `macbatteryguard://auto` | macOS 26 이하만 |
-| Top Up (`100%`) / 평소 충전 복귀 | `macbatteryguard://topup` · `macbatteryguard://normal` | macOS 26 이하만 |
+| Top Up (`100%` 또는 `55–100%`) / 평소 충전 복귀 | `macbatteryguard://topup` · `macbatteryguard://topup/90` · `macbatteryguard://normal` | `80%` 미만 또는 macOS 26 이하 |
 | 일시정지 / 방전 (`20–95%`) / 보정 | `macbatteryguard://pause` · `macbatteryguard://discharge/60` · `macbatteryguard://calibrate` | 필요 |
 | 전원 모드 전환 | `macbatteryguard://lowpower/on\|off` · `highpower/on\|off` · `powermode/auto\|low\|high` | 필요 |
 | Sailing 전환 | `macbatteryguard://sailing/on\|off` | 필요 |
@@ -415,16 +421,16 @@ cp -R dist/MacBatteryGuard.app /Applications/
 
 macOS 26 以下で Helper 未導入時は監視とスリープ防止のみ動作し、充電制限操作は安全のため無効化されます。Intel Mac 非対応。
 
-> **実機確認範囲（macOS 27.4）:** `80–85%` 上限、Helper による `80%→75%`・`62%→60%` 放電・維持、一時停止、Sailing、発熱保護、低電力ルール、MagSafe LED 値、エージェント稼働時の `caffeinate` 動作を実機検証済み。全工程キャリブ、Top Up 自動解除、macOS 自動補正後動作、高出力実切替、グローバルショートカット、クラムシェル放電、スリープ中停止、macOS 26 以下 SMC 直接制御はビルドと 59 件のセルフテストで検証済みです。
+> **実機確認範囲（macOS 27.4）:** `80–85%` 上限、Helper による `80%→75%`・`62%→60%` 放電・維持、一時停止、Sailing、発熱保護、低電力ルール、MagSafe LED 値、エージェント稼働時の `caffeinate` 動作を実機検証済み。全工程キャリブ、Top Up 自動解除、macOS 自動補正後動作、高出力実切替、グローバルショートカット、クラムシェル放電、スリープ中停止、macOS 26 以下 SMC 直接制御はビルドと 75 件のセルフテストで検証済みです。
 
 ### 主な使い方
 
 - **ワンクリック長寿命プリセット（Undo 対応）:**
   - **常時接続 (60%)（Helper 必要）:** `50–60%` Sailing・`36°C/33°C` 発熱保護・スリープ中停止・超過自動放電・60日キャリブ通知・Top Up 4h 自動解除・20% 低電力。外出前だけ **Top Up** を押します。
   - **携帯兼用 (80%)（標準推奨）:** `70–80%` Sailing・`36°C/33°C` 発熱保護・スリープ安全上限・30日キャリブ通知・Top Up 4h 自動解除・20% 低電力。
-- **手動制御・キャリブレーション・グラフ:** `50–100%` 1% 刻み設定、一時停止、目標残量放電、4段階プラグインキャリブ（`100%→15%→100%→上限`、期限超過の自動実行を中止すると7日延期）、電力フロー（現在・5/15/30分平均＋低出力警告）、24時間/7日残量・温度・電力＆日次容量グラフ、高消費電力アプリ一覧・終了。
-- **スリープ防止 & コーディングエージェント自動防止:** 手動 `1–12時間`／無期限（画面消灯・蓋閉じ対応・過熱/低残量自動停止 ON 既定）、**Codex・Claude Code・Antigravity・OpenCode・Kiro** のプロンプト実行中のみ自動防止（会話内容は非読取）。
-- **自動化・ショートカット・バックアップ:** 曜日/時刻スケジュール（アプリ起動中動作のため**ログイン時に起動**推奨・復帰30分猶予）、低電力/高出力自動切替、Apple ショートカット URL（`macbatteryguard://limit/85`, `auto`, `topup`, `normal`, `pause`, `discharge/60`, `calibrate`, `lowpower/on|off`, `highpower/on|off`, `powermode/auto|low|high`, `sailing/on|off`, `awake/3`, `awake`, `awake/off`）、グローバルショートカット（`⌃⌥⌘T/P/A/L`、アクセシビリティ権限不要）、JSON バックアップ／CSV 出力。
+- **手動制御・キャリブレーション・バッテリー保護強化:** `50–100%` 1% 刻み設定、1回目標残量充電（`80% / 90% / 100%`・瞬断15秒猶予）、一時停止、目標残量放電、4段階プラグインキャリブ（一時停止/再開・再起動時の状態永続化対応）、macOS 27 `powerd`/`CHNC`/`PSTR`/`SBAP` 検証による0W待機判定・ドリフト自動再適用・充電再開ナッジ、電力フロー、24時間/7日＆日次容量グラフ、高消費電力アプリのバッテリー駆動時**バックグラウンド E-Core 制限**、競合ツールの残存検出＆削除ガイド。
+- **スリープ防止 & エージェント・アプリ・CPU 自動防止:** 手動 `1–12時間`／無期限（画面消灯・蓋閉じ対応・過熱/低残量自動停止 ON 既定）、**Codex・Claude Code・Antigravity・OpenCode・Kiro** の実行中自動防止に加え、指定**監視アプリ**実行中や**CPU使用率**しきい値（`30%/50%/70%`・30秒継続）による自動防止に対応。
+- **自動プロファイル・自動化・CLI・バックアップ:** 外部ディスプレイ・充電器出力・時間帯（深夜またぎ対応）による**自動プロファイル**（条件解除で自動復元）、曜日/時刻スケジュール、低電力/高出力自動切替（終了時復元）、ローカル CLI（`macbatteryguardd status|limit|auto|topup|pause|discharge|resume|calibrate|powermode [--json]`、アプリへ自動逆同期）、Apple ショートカット URL（`topup/90` 追加）、グローバルショートカット（`⌃⌥⌘T/P/A/L`）、JSON バックアップ／CSV 出力。
 
 ### アンインストール・注意事項
 - **アンインストール:** **設定 → 拡張制御 (Helper) → 削除**（または `sudo bash scripts/uninstall-helper.sh`）で標準充電へ戻してデーモンを削除し、`MacBatteryGuard.app` をゴミ箱へ移します。
@@ -487,16 +493,16 @@ cp -R dist/MacBatteryGuard.app /Applications/
 
 在 macOS 26 及以下未安装 Helper 时，仅启用电池监控与防休眠，充电限制控件保持禁用以避免误操作。不支持 Intel Mac。
 
-> **实机验证范围（macOS 27.4）：** 已实机验证 `80–85%` 上限、Helper 插电 `80%→75%` 与 `62%→60%` 放电保持、暂停、Sailing、过热保护、低电量规则、MagSafe 指示灯值及代理防休眠 `caffeinate`；完整 4 阶段校准、Top Up 超时恢复、macOS 自动校准后行为、高功率实机切换、全局快捷键、合盖放电、休眠暂停及 macOS 26 以下 SMC 后端已通过构建与 59 项单元测试验证。
+> **实机验证范围（macOS 27.4）：** 已实机验证 `80–85%` 上限、Helper 插电 `80%→75%` 与 `62%→60%` 放电保持、暂停、Sailing、过热保护、低电量规则、MagSafe 指示灯值及代理防休眠 `caffeinate`；完整 4 阶段校准、Top Up 超时恢复、macOS 自动校准后行为、高功率实机切换、全局快捷键、合盖放电、休眠暂停及 macOS 26 以下 SMC 后端已通过构建与 75 项单元测试验证。
 
 ### 核心用法指南
 
 - **一键护电方案（支持撤销 Undo）：**
   - **常驻电源 (60%)（需 Helper）：** `50–60%` Sailing、`36°C/33°C` 过热保护、休眠暂停充电、超限自动放电、60 天校准提醒、Top Up 4 小时恢复、20% 低电量模式。外出前点一次 **Top Up** 即可。
   - **移动兼顾 (80%)（默认推荐）：** `70–80%` Sailing、`36°C/33°C` 过热保护、休眠安全上限、30 天校准提醒、Top Up 4 小时恢复、20% 低电量模式。
-- **手动微调、校准与图表：** `50–100%` 1% 步进、暂停、指定电量放电、插电 4 阶段校准（`100%→15%→100%→上限`，停止到期的自动校准后推迟 7 天）、功率流向（实时与 5/15/30 分钟平均及弱充电器告警）、24 小时/7 天多维曲线与长期每日健康趋势、高耗电应用检测与退出。
-- **防休眠与编程代理自动防休眠：** 手动 `1–12 小时`或持续保持（熄屏且支持合盖运行、默认开启过热/低电量安全停止），以及 **Codex、Claude Code、Antigravity、OpenCode、Kiro** 仅在任务运行期自动防休眠（不读取对话内容）。
-- **自动化、快捷指令与备份：** 定时任务（需保持应用运行，建议开启**登录时启动**；休眠 30 分钟内补执行）、低电量/高功率自动切换、Apple 快捷指令 URL（`macbatteryguard://limit/85`、`auto`、`topup`、`normal`、`pause`、`discharge/60`、`calibrate`、`lowpower/on|off`、`highpower/on|off`、`powermode/auto|low|high`、`sailing/on|off`、`awake/3`、`awake`、`awake/off`）、全局快捷键（`⌃⌥⌘T/P/A/L`，无需辅助功能权限）、JSON 配置备份与 CSV 导出。
+- **手动微调、校准与 macOS 27 稳健性强化：** `50–100%` 1% 步进、单次目标电量充电（`80% / 90% / 100%` 及 15 秒瞬断防抖）、暂停、指定电量放电、插电 4 阶段校准（支持暂停/恢复与重启持久化恢复）、基于 `powerd`/`CHNC`/`PSTR`/`SBAP` 的超限 0W 待机精准识别、偏移自动重设告警与停充恢复微调、功率流向与多维图表、电池模式下高耗电应用**后台能效核降频**、冲突工具残留检测与卸载指南。
+- **防休眠与代理/应用/CPU 自动防休眠：** 手动 `1–12 小时`或持续保持（熄屏且支持合盖运行、默认开启过热/低电量安全停止），支持 **Codex、Claude Code、Antigravity、OpenCode、Kiro** 运行期自动防休眠，以及指定**监控应用**或 **CPU 负载**（`30%/50%/70%` 持续 30 秒）自动触发防休眠。
+- **自动情景配置、定时、CLI 与备份：** 按外接显示器、充电器功率或时间段（支持跨午夜）自动切换上限并在条件解除后自动恢复原策略，定时任务与低电量/高功率自动切换（退出时自动还原），本地 CLI 控制（`macbatteryguardd status|limit|auto|topup|pause|discharge|resume|calibrate|powermode [--json]` 并与菜单栏应用双向同步），Apple 快捷指令 URL（新增 `topup/90`）、全局快捷键（`⌃⌥⌘T/P/A/L`）、JSON 备份与 CSV 导出。
 
 ### 卸载与注意事项
 - **完整卸载：** 在**设置 → 扩展控制 (Helper) → 卸载**（或执行 `sudo bash scripts/uninstall-helper.sh`）恢复默认充电限制并移除守护进程，随后将 `/Applications/MacBatteryGuard.app` 移至废纸篓。

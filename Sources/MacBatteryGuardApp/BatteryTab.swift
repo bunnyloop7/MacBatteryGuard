@@ -115,30 +115,59 @@ struct BatteryTab: View {
             .labelsHidden()
             .disabled(locked)
 
-            topUpButton
+            topUpControls
                 .disabled(locked || (!topUpActive && vm.nativeLimit?.effectiveLimit == 100))
 
-            Note(vm.settings.topUp.map { l.nativeTopUpNote($0.restoreLimit) } ?? l.nativeLimitNote)
+            Note(vm.settings.topUp.map {
+                $0.targetPercent < 100
+                    ? l.nativeTopUpTargetNote($0.targetPercent, $0.restoreLimit)
+                    : l.nativeTopUpNote($0.restoreLimit)
+            } ?? l.nativeLimitNote)
         }
     }
 
     // MARK: - Quick Actions
 
-    private var topUpButton: some View {
+    private var topUpControls: some View {
         let l = vm.l
-        return Button {
-            vm.toggleTopUp()
-        } label: {
-            Label(
-                vm.isTopUpActive ? l.stopTopUp : l.startTopUp,
-                systemImage: vm.isTopUpActive ? "stop.circle" : "battery.100percent.bolt"
-            )
-            .frame(maxWidth: .infinity)
+        let targetOptions: [Int] = vm.usesNativeLimit
+            ? [80, 90, 100].filter { $0 > (vm.nativeLimit?.effectiveLimit ?? 80) && vm.limitOptions.contains($0) }
+            : [80, 90, 100]
+        return HStack(spacing: 4) {
+            Button {
+                vm.toggleTopUp()
+            } label: {
+                let activeLabel: String = {
+                    if let target = vm.activeTopUpTarget, target < 100 {
+                        return "\(l.stopTopUp) (\(target)%)"
+                    }
+                    return l.stopTopUp
+                }()
+                Label(
+                    vm.isTopUpActive ? activeLabel : l.startTopUp,
+                    systemImage: vm.isTopUpActive ? "stop.circle" : "battery.100percent.bolt"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(vm.isTopUpActive ? .orange : .primary)
+            .controlSize(.small)
+            .help(l.helpTopUp)
+
+            if !vm.isTopUpActive && !targetOptions.isEmpty {
+                Menu {
+                    ForEach(targetOptions, id: \.self) { pct in
+                        Button(l.topUpToTarget(pct)) { vm.startTopUp(target: pct) }
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.below.rectangle")
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .fixedSize()
+                .help(l.helpTopUpMenu)
+            }
         }
-        .buttonStyle(.bordered)
-        .tint(vm.isTopUpActive ? .orange : .primary)
-        .controlSize(.small)
-        .help(l.helpTopUp)
     }
 
     private var quickActions: some View {
@@ -151,7 +180,7 @@ struct BatteryTab: View {
             .filter { $0 < vm.snapshot.percentage }
         let canDrainToLimit = vm.snapshot.percentage > limit && limit >= 20
         return VStack(spacing: 6) {
-            topUpButton
+            topUpControls
             HStack(spacing: 6) {
                 Button {
                     if isHeld { vm.resumeCharging() } else { vm.pauseCharging() }
@@ -202,11 +231,14 @@ struct BatteryTab: View {
         case .idle: stepIndex = 0
         }
         let stepTitle = l.calStep(stage, upper: vm.settings.effectivePolicy.upperLimit)
-        return Card(tint: .purple) {
+        return Card(tint: vm.isCalibrationPaused ? .yellow : .purple) {
             HStack {
-                Label(l.calInProgress, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.purple)
+                Label(
+                    vm.isCalibrationPaused ? l.phaseCalibratingPaused : l.calInProgress,
+                    systemImage: vm.isCalibrationPaused ? "pause.circle" : "arrow.triangle.2.circlepath"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(vm.isCalibrationPaused ? .orange : .purple)
                 Spacer()
                 if let elapsed = vm.calibrationElapsedText {
                     Text(l.elapsed(elapsed))
@@ -217,19 +249,25 @@ struct BatteryTab: View {
             HStack(spacing: 4) {
                 ForEach(1...4, id: \.self) { index in
                     Capsule()
-                        .fill(index <= stepIndex ? Color.purple : Color.secondary.opacity(0.25))
+                        .fill(index <= stepIndex ? (vm.isCalibrationPaused ? Color.orange : Color.purple) : Color.secondary.opacity(0.25))
                         .frame(height: 5)
                 }
             }
-            HStack {
+            HStack(spacing: 6) {
                 Text(stepTitle)
                     .font(.caption)
                 Spacer()
+                Button(vm.isCalibrationPaused ? l.resumeShort : l.pauseShort) {
+                    vm.toggleCalibrationPause()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help(l.helpCalPauseResume)
                 Button(l.stopShort) { vm.toggleCalibration() }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
             }
-            Note(l.calRunningNote)
+            Note(vm.isCalibrationPaused ? l.calPausedNote : l.calRunningNote)
         }
     }
 
@@ -737,6 +775,7 @@ struct BatteryTab: View {
             .help(l.helpIncludeBg)
 
             if let rows = energy.rows, !rows.isEmpty {
+                let ownBundleID = Bundle.main.bundleIdentifier
                 ForEach(rows) { row in
                     HStack(spacing: 6) {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: row.use.path))
@@ -748,8 +787,30 @@ struct BatteryTab: View {
                         Text(String(format: "%.0f", row.use.impact))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
+                        if let app = row.app,
+                           let bundleID = app.bundleIdentifier,
+                           AppThrottleEligibility.isEligible(
+                               bundleID: bundleID,
+                               bundlePath: app.bundleURL?.path,
+                               isRegularApp: app.activationPolicy == .regular,
+                               isAgentOrBackgroundOnly: AppThrottleEligibility.isAgentOrBackgroundOnly(
+                                   infoDictionary: app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary }
+                               ),
+                               ownBundleID: ownBundleID
+                           ) {
+                            let registered = vm.isAppRegisteredForThrottling(bundleID)
+                            Button {
+                                vm.toggleAppThrottling(bundleID: bundleID)
+                            } label: {
+                                Image(systemName: registered ? "tortoise.fill" : "tortoise")
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(registered ? .green : .secondary)
+                            .controlSize(.mini)
+                            .help(l.helpThrottleAppBtn)
+                        }
                         if let app = row.app {
-                            Button(l.quit) { app.terminate() }
+                            Button(l.quit) { vm.terminateEnergyApp(app) }
                                 .controlSize(.mini)
                         }
                     }

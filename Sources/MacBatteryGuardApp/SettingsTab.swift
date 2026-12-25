@@ -1,3 +1,4 @@
+import AppKit
 import MacBatteryGuardCore
 import SwiftUI
 
@@ -12,6 +13,7 @@ struct SettingsTab: View {
         helperSection
         languageSection
         if vm.helperConnected { chargingOptions }
+        appThrottlingSection
         menuBarSection
         alertsSection
         hotkeysSection
@@ -184,6 +186,96 @@ struct SettingsTab: View {
                 .help(l.helpCalInterval)
             }
             Note(l.powerOffCaveat)
+        }
+        .font(.caption)
+        .controlSize(.small)
+    }
+
+    // MARK: - Background App Throttling
+
+    private var appThrottlingSection: some View {
+        let l = vm.l
+        let registered = vm.settings.extra.throttledAppBundleIDs
+        let addableApps = AppThrottleController.eligibleRunningApps().filter { app in
+            !registered.contains { $0.caseInsensitiveCompare(app.bundleID) == .orderedSame }
+        }
+        return Card {
+            HStack {
+                Label(l.appThrottleTitle, systemImage: "tortoise")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if !vm.activelyThrottledBundleIDs.isEmpty {
+                    Text("\(l.throttledNowBadge) (\(vm.activelyThrottledBundleIDs.count))")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            Toggle(l.appThrottleToggle, isOn: Binding(
+                get: { vm.settings.extra.appThrottlingEnabled },
+                set: {
+                    vm.settings.extra.appThrottlingEnabled = $0
+                    vm.persistAndSyncSettings()
+                    vm.reconcileAppThrottling()
+                }
+            ))
+
+            HStack {
+                Menu(l.addRunningApp) {
+                    if addableApps.isEmpty {
+                        Text(l.noEligibleApps)
+                    } else {
+                        ForEach(addableApps, id: \.bundleID) { app in
+                            Button(app.name) {
+                                vm.toggleAppThrottling(bundleID: app.bundleID)
+                            }
+                        }
+                    }
+                }
+                .controlSize(.mini)
+                .fixedSize()
+                Spacer()
+            }
+
+            if registered.isEmpty {
+                Note(l.throttledAppsEmpty)
+            } else {
+                ForEach(registered, id: \.self) { bundleID in
+                    let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                    let name = appURL?.deletingPathExtension().lastPathComponent ?? bundleID
+                    let active = vm.activelyThrottledBundleIDs.contains(bundleID.lowercased())
+                    HStack(spacing: 6) {
+                        if let url = appURL {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                .resizable()
+                                .frame(width: 15, height: 15)
+                        }
+                        Text(name)
+                            .lineLimit(1)
+                        if active {
+                            Text(l.throttledNowBadge)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
+                        Button {
+                            vm.removeThrottledApp(bundleID)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            Note(l.appThrottleNote)
         }
         .font(.caption)
         .controlSize(.small)

@@ -4,7 +4,7 @@ import IOKit
 import IOKit.pwr_mgt
 import MacBatteryGuardCore
 
-let daemonVersion = "0.2.2"
+let daemonVersion = "0.3.0"
 
 final class DaemonController: @unchecked Sendable {
     private let lock = NSLock()
@@ -12,9 +12,14 @@ final class DaemonController: @unchecked Sendable {
     private let limit = RootChargeLimit()
     private let telemetry: BatteryTelemetryReader
     private let settingsStore: SettingsStore
+    private let calibrationStore: CalibrationStateStore
     private var settings: AppSettings
     private var engine: BatteryPolicyEngine
     private var keeper = ChargeLimitKeeper()
+    private var driftMonitor = ChargeHoldDriftMonitor()
+    private var nudgeMonitor = ChargeResumeNudgeMonitor()
+    private var sleepCoordinator = SleepPowerCoordinator()
+    private var powerModeTracker = PowerModeOwnershipTracker()
     private var capabilities: SMCCapabilities
     private var lastSnapshot: BatterySnapshot?
     private var lastDecision: PolicyDecision?
@@ -27,9 +32,12 @@ final class DaemonController: @unchecked Sendable {
     private let powerCapabilities: PowerModeCapabilities
     /// Set when the app handed charging back to macOS, until it asks for something again.
     private var isSuspended = false
-    private var isAsleep = false
     private var lastAppContact = Date()
     private var conflicts: (names: [String], date: Date) = ([], .distantPast)
+    private var lastPersistedCal: (stage: CalibrationStage, paused: Bool)?
+    private var calibrationSnapshot: (mode: BatteryControlMode, upperLimit: Int)?
+    private var settingsRevision = 0
+    private let daemonEpoch = UUID().uuidString
 
     /// The app asks for the status every few seconds, so a silence this long means it is closed.
     private static let appSilence: TimeInterval = 120
@@ -37,6 +45,7 @@ final class DaemonController: @unchecked Sendable {
     init() {
         self.telemetry = BatteryTelemetryReader(smc: smc)
         self.settingsStore = SettingsStore(fileURL: URL(fileURLWithPath: HelperConstants.daemonSettingsPath))
+        self.calibrationStore = CalibrationStateStore()
         let loaded = settingsStore.load()
         self.settings = loaded
         self.engine = BatteryPolicyEngine(lastCalibrationDate: loaded.lastCalibrationDate)
@@ -45,6 +54,25 @@ final class DaemonController: @unchecked Sendable {
         self.capabilities = SMCCapabilities(
             chargeBackend: .unsupported, adapterBackend: .unsupported, supportsMagSafeLED: false, probedKeys: []
         )
+        if let savedCal = calibrationStore.load() {
+            calibrationSnapshot = (savedCal.snapshotMode, savedCal.snapshotUpperLimit)
+            if settings.effectivePolicy.upperLimit >= 100 && savedCal.snapshotUpperLimit < 100 {
+                settings.mode = savedCal.snapshotMode
+                settings.manualUpperLimit = savedCal.snapshotUpperLimit
+                settings.sanitize()
+                try? settingsStore.save(settings)
+            }
+            engine.restoreCalibration(stage: savedCal.stage, startedAt: savedCal.startedAt, isPaused: true)
+            let pausedState = CalibrationPersistedState(
+                stage: savedCal.stage,
+                startedAt: savedCal.startedAt,
+                isPaused: true,
+                snapshotMode: savedCal.snapshotMode,
+                snapshotUpperLimit: savedCal.snapshotUpperLimit
+            )
+            try? calibrationStore.save(pausedState)
+            lastPersistedCal = (savedCal.stage, true)
+        }
         probeLocked()
     }
 
@@ -66,21 +94,23 @@ final class DaemonController: @unchecked Sendable {
     private func evaluateLocked() {
         guard let snapshot = try? telemetry.readSnapshot() else { return }
         lastSnapshot = snapshot
+        let now = Date()
 
         let previousCalibration = engine.lastCalibrationCompletedDate
         let observedLimit = capabilities.chargeBackend == .macOSLimit ? (try? limit.read())?.effectiveLimit : nil
         var decision = engine.evaluate(
-            snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit
+            snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit, now: now
         )
-        if settings.startsCalibration(isDue: decision.calibrationDue), !isSuspended,
+        if settings.startsCalibration(isDue: decision.calibrationDue, now: now), !isSuspended,
            snapshot.externalConnected, decision.calibrationStage == .idle, !decision.topUpActive,
            engine.holdTarget == nil, capabilities.canDischarge {
-            engine.startCalibration()
+            engine.startCalibration(at: now)
             decision = engine.evaluate(
-                snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit
+                snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit, now: now
             )
         }
         lastDecision = decision
+        syncCalibrationPersistenceLocked()
 
         if let completed = engine.lastCalibrationCompletedDate, completed != previousCalibration {
             settings.lastCalibrationDate = completed
@@ -89,15 +119,51 @@ final class DaemonController: @unchecked Sendable {
         }
 
         guard geteuid() == 0, !isSuspended else { return }
-        applyPowerModeLocked(snapshot)
-        // Two apps correcting each other would switch charging on and off endlessly.
+        applyPowerModeLocked(snapshot, now: now)
         guard conflictsLocked().isEmpty else { return }
         if capabilities.chargeBackend == .macOSLimit {
-            applyMacOSLimitLocked(decision: decision, snapshot: snapshot)
+            applyMacOSLimitLocked(decision: decision, snapshot: snapshot, now: now)
         } else {
-            applyHardwareActionLocked(decision: decision, snapshot: snapshot)
+            applyHardwareActionLocked(decision: decision, snapshot: snapshot, now: now)
         }
         applyLEDLocked(decision)
+    }
+
+    private func syncCalibrationPersistenceLocked() {
+        let stage = engine.calibrationStage
+        let paused = engine.isCalibrationPaused
+        if stage == .idle {
+            if let snap = calibrationSnapshot,
+               settings.effectivePolicy.upperLimit >= 100 && snap.upperLimit < 100 {
+                settings.mode = snap.mode
+                settings.manualUpperLimit = snap.upperLimit
+                settings.sanitize()
+                settingsRevision += 1
+                try? settingsStore.save(settings)
+            }
+            calibrationSnapshot = nil
+            if lastPersistedCal != nil {
+                calibrationStore.clear()
+                lastPersistedCal = nil
+            }
+            return
+        }
+        if calibrationSnapshot == nil {
+            calibrationSnapshot = (settings.mode, settings.effectivePolicy.upperLimit)
+        }
+        if lastPersistedCal?.stage == stage && lastPersistedCal?.paused == paused {
+            return
+        }
+        let snap = calibrationSnapshot ?? (settings.mode, settings.effectivePolicy.upperLimit)
+        let state = CalibrationPersistedState(
+            stage: stage,
+            startedAt: engine.calibrationStartedAt ?? Date(),
+            isPaused: paused,
+            snapshotMode: snap.mode,
+            snapshotUpperLimit: snap.upperLimit
+        )
+        try? calibrationStore.save(state)
+        lastPersistedCal = (stage, paused)
     }
 
     /// Looking through every process is the most expensive step, so it runs a few times a minute.
@@ -108,27 +174,110 @@ final class DaemonController: @unchecked Sendable {
         return conflicts.names
     }
 
-    private func applyMacOSLimitLocked(decision: PolicyDecision, snapshot: BatterySnapshot) {
+    private func applyMacOSLimitLocked(decision: PolicyDecision, snapshot: BatterySnapshot, now: Date) {
         guard var desired = engine.macOSLimit(
             for: decision, percentage: snapshot.percentage, settings: settings
-        ) else { return }
-        let extra = settings.extra
-        let appIsClosed = Date().timeIntervalSince(lastAppContact) > Self.appSilence
-        if (extra.pausesChargingAsleep && isAsleep) || (extra.pausesChargingWithoutApp && appIsClosed) {
-            desired = min(desired, max(BatteryPolicyEngine.lowestLimit, snapshot.percentage))
+        ) else {
+            driftMonitor.reset()
+            nudgeMonitor.reset()
+            return
         }
+        let extra = settings.extra
+        let appIsClosed = now.timeIntervalSince(lastAppContact) > Self.appSilence
+        let sleepHold = sleepCoordinator.shouldHoldChargingForSleep(pausesChargingAsleep: extra.pausesChargingAsleep, now: now)
+        let appClosedHold = extra.pausesChargingWithoutApp && appIsClosed
+        if sleepHold || appClosedHold {
+            desired = min(desired, BatteryPolicyEngine.snappedHoldLimit(for: snapshot.percentage))
+        }
+
+        let enforcedLimit = PowerdChargePolicy.enforcedLimit()
+        let isIntentionalHold = decision.phase == .thermalPaused
+            || decision.phase == .paused
+            || decision.phase == .sailingResting
+            || decision.phase == .discharging
+            || decision.phase == .calibrating
+            || decision.phase == .topUpFull
+            || decision.phase == .unsupported
+            || sleepHold
+            || appClosedHold
+
         do {
-            let current = try limit.read()
-            if let percent = keeper.next(desired: desired, current: current) { try limit.write(percent) }
+            let nudgeAction = nudgeMonitor.update(
+                externalConnected: snapshot.externalConnected,
+                isCharging: snapshot.isCharging,
+                chargeDirection: snapshot.chargeDirection,
+                percentage: snapshot.percentage,
+                limitInForce: desired,
+                notChargingReason: snapshot.parsedNotChargingReason,
+                enforcedLimit: enforcedLimit,
+                isIntentionalHold: isIntentionalHold,
+                now: now
+            )
+            switch nudgeAction {
+            case .nudge(let tempLimit, _):
+                try limit.write(tempLimit)
+                keeper.resetPendingWrite()
+            case .restore(let restoreLimit):
+                try limit.write(restoreLimit)
+                keeper.resetPendingWrite()
+            case .none:
+                break
+            }
+
+            if !nudgeMonitor.isNudgeInFlight {
+                let current = try limit.read()
+                if let percent = keeper.next(
+                    desired: desired,
+                    current: current,
+                    externalConnected: snapshot.externalConnected,
+                    enforcedLimit: enforcedLimit,
+                    now: now
+                ) {
+                    try limit.write(percent)
+                }
+            }
+
+            let holdIsAttributed: Bool
+            if let reason = snapshot.parsedNotChargingReason {
+                holdIsAttributed = reason.holdsChargeBack
+            } else if let enforcedLimit {
+                holdIsAttributed = enforcedLimit <= desired
+            } else {
+                holdIsAttributed = true
+            }
+            let driftExempt = decision.phase == .calibrating
+                || decision.topUpActive
+                || decision.phase == .discharging
+                || snapshot.chargeDirection == .outOfTheBattery
+                || engine.isMacOSCalibrating
+                || nudgeMonitor.isNudgeInFlight
+                || decision.phase == .unsupported
+            let driftAction = driftMonitor.update(
+                externalConnected: snapshot.externalConnected,
+                isCharging: snapshot.isCharging,
+                percentage: snapshot.percentage,
+                limitInForce: desired,
+                holdIsAttributed: holdIsAttributed,
+                isExempt: driftExempt,
+                now: now
+            )
+            if driftAction == .reapply || driftAction == .warnTheUser {
+                try limit.write(desired)
+                keeper.resetPendingWrite()
+            }
+
             lastHardwareError = keeper.isContested ? "Something else keeps changing the charge limit." : nil
         } catch {
             lastHardwareError = error.localizedDescription
         }
     }
 
-    private func applyHardwareActionLocked(decision: PolicyDecision, snapshot: BatterySnapshot) {
+    private func applyHardwareActionLocked(decision: PolicyDecision, snapshot: BatterySnapshot, now: Date) {
+        let sleepHold = sleepCoordinator.shouldHoldChargingForSleep(
+            pausesChargingAsleep: settings.extra.pausesChargingAsleep, now: now
+        )
         let effectiveAction: HardwareAction
-        if settings.extra.pausesChargingAsleep && isAsleep && snapshot.externalConnected {
+        if sleepHold && snapshot.externalConnected {
             let current = max(50, min(100, snapshot.percentage))
             effectiveAction = capabilities.chargeBackend == .firmwareHysteresis
                 ? .setFirmwareHysteresis(lower: max(40, min(current - 5, 95)), upper: current)
@@ -136,30 +285,58 @@ final class DaemonController: @unchecked Sendable {
         } else {
             effectiveAction = decision.action
         }
+
+        let limitInForce: Int
+        if let hold = engine.holdTarget {
+            limitInForce = hold
+        } else if decision.topUpActive {
+            limitInForce = engine.topUpTarget
+        } else {
+            limitInForce = settings.effectivePolicy.upperLimit
+        }
+        let holdIsAttributed = snapshot.parsedNotChargingReason?.holdsChargeBack ?? true
+        let driftExempt = decision.phase == .calibrating
+            || decision.topUpActive
+            || decision.phase == .discharging
+            || decision.phase == .unsupported
+        let driftAction = driftMonitor.update(
+            externalConnected: snapshot.externalConnected,
+            isCharging: snapshot.isCharging,
+            percentage: snapshot.percentage,
+            limitInForce: limitInForce,
+            holdIsAttributed: holdIsAttributed,
+            isExempt: driftExempt,
+            now: now
+        )
+
         do {
-            switch effectiveAction {
-            case .allowCharging:
-                try? smc.setAdapterEnabled(true)
-                try smc.setChargingEnabled(true)
-            case .inhibitCharging:
-                try? smc.setAdapterEnabled(true)
-                try smc.setChargingEnabled(false)
-            case .setFirmwareHysteresis(let lower, let upper):
-                try? smc.setAdapterEnabled(true)
-                // Writes only when the firmware holds something else.
-                try smc.setFirmwareChargeLimit(lower: lower, upper: upper)
-            case .disableFirmwareHysteresis:
-                try? smc.setAdapterEnabled(true)
-                try smc.disableFirmwareChargeLimit()
-            case .forceDischarge:
-                try smc.setAdapterEnabled(false)
-            case .noChange:
-                if lastAppliedAction == .forceDischarge { try smc.setAdapterEnabled(true) }
-            }
+            let forceReapply = driftAction == .reapply || driftAction == .warnTheUser
+            try executeHardwareActionLocked(effectiveAction, forceFirmwareWrite: forceReapply)
             lastAppliedAction = effectiveAction
             lastHardwareError = nil
         } catch {
             lastHardwareError = error.localizedDescription
+        }
+    }
+
+    private func executeHardwareActionLocked(_ effectiveAction: HardwareAction, forceFirmwareWrite: Bool = false) throws {
+        switch effectiveAction {
+        case .allowCharging:
+            try? smc.setAdapterEnabled(true)
+            try smc.setChargingEnabled(true)
+        case .inhibitCharging:
+            try? smc.setAdapterEnabled(true)
+            try smc.setChargingEnabled(false)
+        case .setFirmwareHysteresis(let lower, let upper):
+            try? smc.setAdapterEnabled(true)
+            try smc.setFirmwareChargeLimit(lower: lower, upper: upper, force: forceFirmwareWrite)
+        case .disableFirmwareHysteresis:
+            try? smc.setAdapterEnabled(true)
+            try smc.disableFirmwareChargeLimit()
+        case .forceDischarge:
+            try smc.setAdapterEnabled(false)
+        case .noChange:
+            if lastAppliedAction == .forceDischarge { try smc.setAdapterEnabled(true) }
         }
     }
 
@@ -171,17 +348,38 @@ final class DaemonController: @unchecked Sendable {
         case .status: wanted = decision.magSafeLED
         case .off: wanted = .off
         }
-        // Once handed back, macOS sets the light itself, so a different value is not a mistake.
         if wanted == .system ? (lastLED ?? .system) != .system : smc.readMagSafeLED() != wanted.rawValue {
             try? smc.setMagSafeLED(wanted)
         }
         lastLED = wanted
     }
 
-    private func applyPowerModeLocked(_ snapshot: BatterySnapshot) {
-        let now = Date()
+    private func applyPowerModeLocked(_ snapshot: BatterySnapshot, now: Date) {
         let extra = settings.extra
-        let hasRules = extra.lowPower != .unmanaged || (powerCapabilities.supportsHighPower && extra.highPower != .unmanaged)
+        let batteryManaged = extra.lowPower != .unmanaged
+            || (powerCapabilities.supportsHighPower && extra.highPower == .always)
+        let adapterManaged = (extra.lowPower != .unmanaged && extra.lowPower != .belowLevel)
+            || (powerCapabilities.supportsHighPower && extra.highPower != .unmanaged)
+
+        if (!batteryManaged && powerModeTracker.writtenBattery != nil)
+            || (!adapterManaged && powerModeTracker.writtenAdapter != nil) {
+            if let current = PowerModeState.current() {
+                let restoreCmds = powerModeTracker.restoreCommands(
+                    current: current,
+                    restoreBattery: !batteryManaged,
+                    restoreAdapter: !adapterManaged
+                )
+                for cmd in restoreCmds {
+                    PowerModeState.run(cmd)
+                }
+                if !restoreCmds.isEmpty {
+                    lastPowerModeState = PowerModeState.current()
+                    lastPowerModeRead = now
+                }
+            }
+        }
+
+        let hasRules = batteryManaged || adapterManaged
         guard hasRules else {
             lastPowerModeCheck = nil
             if now.timeIntervalSince(lastPowerModeRead) >= 60 {
@@ -204,15 +402,29 @@ final class DaemonController: @unchecked Sendable {
             return
         }
         lastPowerModeCheck = (wanted, now)
-        let current = PowerModeState.current()
-        let changes = current?.changes(
+        guard let current = PowerModeState.current() else {
+            lastPowerModeRead = now
+            return
+        }
+        let changes = current.changes(
             for: extra, percentage: snapshot.percentage, supportsHighPower: powerCapabilities.supportsHighPower
-        ) ?? []
-        for change in changes {
-            PowerModeState.run(change)
+        )
+        if !changes.isEmpty {
+            powerModeTracker.recordChanges(changes, previous: current)
+            for change in changes {
+                PowerModeState.run(change)
+            }
         }
         lastPowerModeState = changes.isEmpty ? current : PowerModeState.current()
         lastPowerModeRead = now
+    }
+
+    private func restoreTrackedPowerModesLocked() {
+        guard geteuid() == 0, powerModeTracker.hasTrackedChanges, let current = PowerModeState.current() else { return }
+        let cmds = powerModeTracker.restoreCommands(current: current, restoreBattery: true, restoreAdapter: true)
+        for cmd in cmds {
+            PowerModeState.run(cmd)
+        }
     }
 
     // MARK: - Commands
@@ -230,48 +442,95 @@ final class DaemonController: @unchecked Sendable {
         case .status:
             return HelperResponse(ok: true, status: buildStatusLocked())
         case .applySettings(var updated):
+            sleepCoordinator.onUserIPCCommand()
             updated.sanitize()
-            // The helper finishes calibrations while the app is closed, so its date can be newer.
             updated.lastCalibrationDate = [updated.lastCalibrationDate, settings.lastCalibrationDate]
                 .compactMap { $0 }.max()
             updated.extra.calibrationSnoozedUntil = [
                 updated.extra.calibrationSnoozedUntil, settings.extra.calibrationSnoozedUntil
             ].compactMap { $0 }.max()
             settings = updated
+            settingsRevision += 1
             lastPowerModeCheck = nil
             try? settingsStore.save(updated)
         case .startTopUp:
-            engine.startTopUp()
+            sleepCoordinator.onUserIPCCommand()
+            engine.startTopUp(target: 100)
+        case .startTopUpTarget(let percent):
+            sleepCoordinator.onUserIPCCommand()
+            engine.startTopUp(target: percent)
         case .cancelTopUp:
+            sleepCoordinator.onUserIPCCommand()
             engine.cancelTopUp()
         case .startCalibration:
+            sleepCoordinator.onUserIPCCommand()
             engine.startCalibration()
+        case .pauseCalibration:
+            sleepCoordinator.onUserIPCCommand()
+            engine.pauseCalibration()
+        case .resumeCalibration:
+            sleepCoordinator.onUserIPCCommand()
+            engine.resumeCalibration()
         case .cancelCalibration:
+            sleepCoordinator.onUserIPCCommand()
             engine.cancelCalibration()
         case .hold(let percent):
+            sleepCoordinator.onUserIPCCommand()
             engine.hold(at: capabilities.holdTarget(for: percent))
         case .resumeCharging:
+            sleepCoordinator.onUserIPCCommand()
             engine.resumeNormalCharging()
-        case .setLowPower(let on):
-            settings.extra.lowPower = .unmanaged
-            if on { settings.extra.highPower = .unmanaged }
+        case .setLimit(let percent):
+            sleepCoordinator.onUserIPCCommand()
+            guard engine.calibrationStage == .idle else {
+                return HelperResponse(ok: false, message: "Cannot change charge limit during calibration.")
+            }
+            let clamped = max(50, min(100, percent))
+            engine.resumeNormalCharging()
+            settings.mode = .manual
+            settings.manualUpperLimit = clamped
+            settings.manualSailingLower = min(settings.manualSailingLower, max(40, clamped - 5))
+            settings.sanitize()
+            settingsRevision += 1
             try? settingsStore.save(settings)
+        case .setAutoOptimal:
+            sleepCoordinator.onUserIPCCommand()
+            guard engine.calibrationStage == .idle else {
+                return HelperResponse(ok: false, message: "Cannot switch mode during calibration.")
+            }
+            engine.resumeNormalCharging()
+            settings.mode = .autoOptimal
+            settings.sanitize()
+            settingsRevision += 1
+            try? settingsStore.save(settings)
+        case .setLowPower(let on):
+            sleepCoordinator.onUserIPCCommand()
             guard geteuid() == 0, PowerModeState.run(["-a", "lowpowermode", on ? "1" : "0"]) != nil else {
                 return HelperResponse(ok: false, message: "Low Power Mode could not be changed.")
             }
+            powerModeTracker.clearAll()
+            settings.extra.lowPower = .unmanaged
+            if on { settings.extra.highPower = .unmanaged }
+            settingsRevision += 1
+            try? settingsStore.save(settings)
             lastPowerModeState = PowerModeState.current()
             lastPowerModeRead = Date()
         case .setPowerMode(let level):
-            settings.extra.lowPower = .unmanaged
-            settings.extra.highPower = .unmanaged
-            try? settingsStore.save(settings)
+            sleepCoordinator.onUserIPCCommand()
             guard geteuid() == 0, PowerModeState.apply(level) else {
                 return HelperResponse(ok: false, message: "Power Mode could not be changed.")
             }
+            powerModeTracker.clearAll()
+            settings.extra.lowPower = .unmanaged
+            settings.extra.highPower = .unmanaged
+            settingsRevision += 1
+            try? settingsStore.save(settings)
             lastPowerModeState = PowerModeState.current()
             lastPowerModeRead = Date()
         case .restoreDefault:
+            sleepCoordinator.onUserIPCCommand()
             engine.resumeNormalCharging()
+            syncCalibrationPersistenceLocked()
             restoreLocked()
             isSuspended = true
             return HelperResponse(ok: true, status: buildStatusLocked())
@@ -298,6 +557,7 @@ final class DaemonController: @unchecked Sendable {
     func stop() {
         lock.lock()
         defer { lock.unlock() }
+        restoreTrackedPowerModesLocked()
         restoreLocked()
         if geteuid() == 0, capabilities.chargeBackend == .macOSLimit, !isSuspended {
             try? limit.write(settings.effectivePolicy.upperLimit)
@@ -307,9 +567,10 @@ final class DaemonController: @unchecked Sendable {
     func release() {
         lock.lock()
         defer { lock.unlock() }
+        restoreTrackedPowerModesLocked()
+        calibrationStore.clear()
         restoreLocked()
         if geteuid() == 0, capabilities.chargeBackend == .macOSLimit {
-            // System Settings only presents 5% steps from 80% to 100%.
             let upper = max(NativeChargeLimitClient.supportedRange.lowerBound, settings.effectivePolicy.upperLimit)
             let snapped = min(100, max(NativeChargeLimitClient.supportedRange.lowerBound, (upper / 5) * 5))
             try? limit.write(snapped)
@@ -338,7 +599,12 @@ final class DaemonController: @unchecked Sendable {
             powerMode: lastPowerModeState,
             powerCapabilities: powerCapabilities,
             calibrationStartedAt: engine.calibrationStartedAt,
-            isMacOSCalibrating: engine.isMacOSCalibrating
+            isMacOSCalibrating: engine.isMacOSCalibrating,
+            topUpTarget: engine.topUpActive ? engine.topUpTarget : nil,
+            isCalibrationPaused: engine.isCalibrationPaused,
+            chargeHoldDriftWarning: driftMonitor.hasWarned,
+            settingsRevision: settingsRevision,
+            daemonEpoch: daemonEpoch
         )
     }
 
@@ -361,19 +627,34 @@ final class DaemonController: @unchecked Sendable {
     }
 
     private func powerChanged(_ message: UInt32, argument: Int) {
-        // Values of kIOMessageCanSystemSleep, ...SystemWillSleep and ...SystemHasPoweredOn, which Swift lacks.
         switch message {
         case 0xe000_0280:
             lock.lock()
-            isAsleep = true
+            sleepCoordinator.onWillSleep()
             if settings.extra.pausesChargingAsleep { evaluateLocked() }
             lock.unlock()
             IOAllowPowerChange(powerConnection, argument)
         case 0xe000_0270:
-            IOAllowPowerChange(powerConnection, argument)
+            lock.lock()
+            let snap = lastSnapshot
+            let cancelIdleSleep = sleepCoordinator.shouldCancelIdleSleep(
+                backend: capabilities.chargeBackend,
+                calibrationStage: engine.calibrationStage,
+                isCalibrationPaused: engine.isCalibrationPaused,
+                keepsAwakeUntilLimit: settings.extra.keepsAwakeUntilLimit,
+                isCharging: snap?.isCharging ?? false,
+                percentage: snap?.percentage ?? 100,
+                upperLimit: engine.topUpActive ? engine.topUpTarget : settings.effectivePolicy.upperLimit
+            )
+            lock.unlock()
+            if cancelIdleSleep {
+                IOCancelPowerChange(powerConnection, argument)
+            } else {
+                IOAllowPowerChange(powerConnection, argument)
+            }
         case 0xe000_0300:
             lock.lock()
-            isAsleep = false
+            sleepCoordinator.onHasPoweredOn()
             lastPowerModeCheck = nil
             evaluateLocked()
             lock.unlock()

@@ -6,7 +6,7 @@ public enum HelperConstants {
     public static let daemonSettingsPath = "/Library/Application Support/MacBatteryGuard/settings.json"
     public static let launchDaemonLabel = "com.bunnyloop7.macbatteryguardd"
     /// Raised whenever app and helper would misunderstand each other, so the app can ask for a reinstall.
-    public static let protocolVersion = 3
+    public static let protocolVersion = 4
 }
 
 public enum HelperCommand: Codable, Sendable {
@@ -14,12 +14,17 @@ public enum HelperCommand: Codable, Sendable {
     case probe
     case applySettings(AppSettings)
     case startTopUp
+    case startTopUpTarget(Int)
     case cancelTopUp
     case startCalibration
+    case pauseCalibration
+    case resumeCalibration
     case cancelCalibration
     /// Keeps the battery at this level or lower until `resumeCharging` or unplugging.
     case hold(Int)
     case resumeCharging
+    case setLimit(Int)
+    case setAutoOptimal
     case setLowPower(Bool)
     case setPowerMode(PowerModeLevel)
     case restoreDefault
@@ -41,6 +46,11 @@ public struct DaemonStatusPayload: Codable, Sendable {
     public let powerCapabilities: PowerModeCapabilities?
     public let calibrationStartedAt: Date?
     public let isMacOSCalibrating: Bool
+    public let topUpTarget: Int?
+    public let isCalibrationPaused: Bool
+    public let chargeHoldDriftWarning: Bool
+    public let settingsRevision: Int
+    public let daemonEpoch: String
 
     public init(
         daemonVersion: String,
@@ -55,7 +65,12 @@ public struct DaemonStatusPayload: Codable, Sendable {
         powerMode: PowerModeState? = nil,
         powerCapabilities: PowerModeCapabilities? = nil,
         calibrationStartedAt: Date? = nil,
-        isMacOSCalibrating: Bool = false
+        isMacOSCalibrating: Bool = false,
+        topUpTarget: Int? = nil,
+        isCalibrationPaused: Bool = false,
+        chargeHoldDriftWarning: Bool = false,
+        settingsRevision: Int = 0,
+        daemonEpoch: String = ""
     ) {
         self.daemonVersion = daemonVersion
         self.isRunningAsRoot = isRunningAsRoot
@@ -71,6 +86,34 @@ public struct DaemonStatusPayload: Codable, Sendable {
         self.powerCapabilities = powerCapabilities
         self.calibrationStartedAt = calibrationStartedAt
         self.isMacOSCalibrating = isMacOSCalibrating
+        self.topUpTarget = topUpTarget
+        self.isCalibrationPaused = isCalibrationPaused
+        self.chargeHoldDriftWarning = chargeHoldDriftWarning
+        self.settingsRevision = settingsRevision
+        self.daemonEpoch = daemonEpoch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        daemonVersion = try box.decode(String.self, forKey: .daemonVersion)
+        isRunningAsRoot = try box.decode(Bool.self, forKey: .isRunningAsRoot)
+        snapshot = try box.decode(BatterySnapshot.self, forKey: .snapshot)
+        capabilities = try box.decode(SMCCapabilities.self, forKey: .capabilities)
+        decision = try box.decode(PolicyDecision.self, forKey: .decision)
+        settings = try box.decode(AppSettings.self, forKey: .settings)
+        conflicts = (try? box.decodeIfPresent([String].self, forKey: .conflicts)) ?? []
+        lastHardwareError = try? box.decodeIfPresent(String.self, forKey: .lastHardwareError)
+        protocolVersion = (try? box.decodeIfPresent(Int.self, forKey: .protocolVersion)) ?? HelperConstants.protocolVersion
+        acceptsLowLimits = (try? box.decodeIfPresent(Bool.self, forKey: .acceptsLowLimits)) ?? true
+        powerMode = try? box.decodeIfPresent(PowerModeState.self, forKey: .powerMode)
+        powerCapabilities = try? box.decodeIfPresent(PowerModeCapabilities.self, forKey: .powerCapabilities)
+        calibrationStartedAt = try? box.decodeIfPresent(Date.self, forKey: .calibrationStartedAt)
+        isMacOSCalibrating = (try? box.decodeIfPresent(Bool.self, forKey: .isMacOSCalibrating)) ?? false
+        topUpTarget = try? box.decodeIfPresent(Int.self, forKey: .topUpTarget)
+        isCalibrationPaused = (try? box.decodeIfPresent(Bool.self, forKey: .isCalibrationPaused)) ?? false
+        chargeHoldDriftWarning = (try? box.decodeIfPresent(Bool.self, forKey: .chargeHoldDriftWarning)) ?? false
+        settingsRevision = (try? box.decodeIfPresent(Int.self, forKey: .settingsRevision)) ?? 0
+        daemonEpoch = (try? box.decodeIfPresent(String.self, forKey: .daemonEpoch)) ?? ""
     }
 }
 

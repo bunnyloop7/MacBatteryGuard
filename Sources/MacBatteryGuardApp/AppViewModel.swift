@@ -26,6 +26,17 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var powerCapabilities: PowerModeCapabilities
     @Published private(set) var calibrationStartedAt: Date?
     @Published private(set) var isMacOSCalibrating = false
+    @Published private(set) var isCalibrationPaused = false
+    @Published private(set) var topUpTarget: Int?
+    @Published private(set) var chargeHoldDriftWarning = false
+    @Published private(set) var activelyThrottledBundleIDs: Set<String> = []
+    @Published private(set) var activeContextProfile: ContextProfileRule?
+    @Published private(set) var overriddenContextRuleID: UUID?
+    @Published private(set) var currentCPUUsagePercent: Double?
+    @Published private(set) var activeAwakeWatchedApps: [String] = []
+    @Published private(set) var isCPUAwakeActive = false
+    @Published private(set) var installedConflicts: [InstalledConflict] = []
+    @Published private(set) var copiedConflictID: String?
     struct StatusBanner: Equatable {
         enum Action: Equatable {
             case revealFile(URL)
@@ -69,6 +80,15 @@ final class AppViewModel: ObservableObject {
     private let ipc = HelperIPCClient()
     private let awakeGuard = AgentAwakeGuard()
     private let agentMonitor = AgentActivityMonitor()
+    private let appThrottleController = AppThrottleController()
+    private let cpuSampler = HostCPUSampler()
+    private var cpuAwakeTrigger = CPUAwakeTrigger()
+    private var unplugDebouncer = UnplugDebouncer(thresholdSeconds: 15)
+    private var isConfirmedUnplugged = false
+    private var lastSeenDaemonRevision: Int?
+    private var lastSeenDaemonEpoch: String?
+    private var lastFootprintCheck: Date = .distantPast
+    private var isApplyingContextProfile = false
     /// Kept until the next session, so the user can see why the last one ended.
     private var sessionNotice: String?
     private var timer: Timer?
@@ -125,6 +145,14 @@ final class AppViewModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkLimitAfterWake() }
         }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.evaluateContextProfiles() }
+        }
+        appThrottleController.start { [weak self] in
+            self?.reconcileAppThrottling()
+        }
         systemHooks.start { [weak self] in
             guard let self else {
                 return SystemHooks.State(isHoldingLid: false, locksWhenLidCloses: false, mutesWhenDisplaySleeps: false)
@@ -175,6 +203,8 @@ final class AppViewModel: ObservableObject {
         let workingAgents: [String]
         let helper: HelperReply
         let localPowerMode: PowerModeState?
+        let cpuUsagePercent: Double?
+        let installedConflicts: [InstalledConflict]?
     }
 
     func refresh() {
@@ -183,23 +213,37 @@ final class AppViewModel: ObservableObject {
         let hasNativeLimit = supportsNativeLimit
         let reader = telemetry
         let monitor = agentMonitor
+        let sampler = cpuSampler
         let awake = settings.agentAwake
         let ipcClient = ipc
-        let shouldReadLocalPower = !helperConnected && Date().timeIntervalSince(lastLocalPowerModeRead) >= 60
-        if shouldReadLocalPower { lastLocalPowerModeRead = Date() }
+        let now = Date()
+        let shouldReadLocalPower = !helperConnected && now.timeIntervalSince(lastLocalPowerModeRead) >= 60
+        if shouldReadLocalPower { lastLocalPowerModeRead = now }
+        let shouldScanFootprints = now.timeIntervalSince(lastFootprintCheck) >= 60
+        if shouldScanFootprints { lastFootprintCheck = now }
+        let isMacOS27 = supportsNativeLimit || capabilities?.chargeBackend == .macOSLimit
         Task.detached(priority: .utility) { [weak self] in
             let processes = ProcessInspector.runningProcesses()
             let helper = Self.askHelper(ipcClient)
             var snapshot: BatterySnapshot?
             if case .connected(let status) = helper { snapshot = status.snapshot }
+            let runningConflicts = ConflictDetector.detectRunningConflicts(in: processes.map(\.path))
+            let footprints = shouldScanFootprints
+                ? ConflictDetector.detectInstalledFootprints(
+                    runningConflicts: runningConflicts,
+                    usesMacOS27Limit: isMacOS27
+                )
+                : nil
             let reading = Reading(
                 snapshot: snapshot ?? (try? reader.readSnapshot()),
                 limit: hasNativeLimit ? try? client.readState() : nil,
-                conflicts: ConflictDetector.detectRunningConflicts(in: processes.map(\.path)),
+                conflicts: runningConflicts,
                 workingAgents: awake.enabled
                     ? monitor.workingAgents(among: awake.watchedProcesses, processes: processes) : [],
                 helper: helper,
-                localPowerMode: shouldReadLocalPower ? PowerModeState.current() : nil
+                localPowerMode: shouldReadLocalPower ? PowerModeState.current() : nil,
+                cpuUsagePercent: sampler.sampleUsagePercent(),
+                installedConflicts: footprints
             )
             await self?.apply(reading, epoch: epoch)
         }
@@ -223,13 +267,21 @@ final class AppViewModel: ObservableObject {
         if conflicts != reading.conflicts {
             if reading.conflicts.isEmpty { lastError = nil }
             conflicts = reading.conflicts
+            lastFootprintCheck = .distantPast
+        }
+        if let footprints = reading.installedConflicts, installedConflicts != footprints {
+            installedConflicts = footprints
+        }
+        if let cpu = reading.cpuUsagePercent {
+            currentCPUUsagePercent = cpu
         }
         if let snapshot = reading.snapshot { self.snapshot = snapshot }
+        isConfirmedUnplugged = unplugDebouncer.update(externalConnected: snapshot.externalConnected)
 
         switch reading.helper {
         case .connected(let status):
             helperOutdated = false
-            applyHelperStatus(status)
+            applyHelperStatus(status, fromAppWrite: false)
         case .absent, .outdated:
             if case .outdated = reading.helper { helperOutdated = true } else { helperOutdated = false }
             if helperConnected {
@@ -238,6 +290,11 @@ final class AppViewModel: ObservableObject {
                 decision = nil
                 calibrationStartedAt = nil
                 isMacOSCalibrating = false
+                isCalibrationPaused = false
+                topUpTarget = nil
+                chargeHoldDriftWarning = false
+                lastSeenDaemonRevision = nil
+                lastSeenDaemonEpoch = nil
                 capabilities = localCapabilities
                 limitCheckPending = true
             }
@@ -246,6 +303,8 @@ final class AppViewModel: ObservableObject {
 
         updateAwake(workingAgents: settings.agentAwake.enabled ? reading.workingAgents : [])
         if usesNativeLimit { applyNativeLimit(reading.limit, epoch: epoch) }
+        evaluateContextProfiles()
+        reconcileAppThrottling()
 
         let wantsCharge = usesNativeLimit ? nativePhase == .waiting : decision?.phase.wantsCharge == true
         let isSlow = slowCharger.update(snapshot: snapshot, wantsCharge: wantsCharge && conflicts.isEmpty)
@@ -266,6 +325,7 @@ final class AppViewModel: ObservableObject {
             hotC: extra.hotAlertC,
             isSlowCharger: isSlowCharger,
             isTopUpFull: usesNativeLimit && settings.topUp?.reachedFull == true,
+            chargeHoldDriftWarning: chargeHoldDriftWarning,
             calibrationCompletedDate: finishedCalibration,
             calibrationSnoozed: isCalibrationSnoozed
         )
@@ -280,7 +340,7 @@ final class AppViewModel: ObservableObject {
         runSchedule()
     }
 
-    private func applyHelperStatus(_ status: DaemonStatusPayload) {
+    private func applyHelperStatus(_ status: DaemonStatusPayload, fromAppWrite: Bool = false) {
         let isNew = !helperConnected
         helperConnected = true
         helperRunningAsRoot = status.isRunningAsRoot
@@ -291,7 +351,11 @@ final class AppViewModel: ObservableObject {
         if let caps = status.powerCapabilities, powerCapabilities != caps { powerCapabilities = caps }
         if calibrationStartedAt != status.calibrationStartedAt { calibrationStartedAt = status.calibrationStartedAt }
         if isMacOSCalibrating != status.isMacOSCalibrating { isMacOSCalibrating = status.isMacOSCalibrating }
-        // Keeps the app's own messages, which the helper knows nothing about.
+        if isCalibrationPaused != status.isCalibrationPaused { isCalibrationPaused = status.isCalibrationPaused }
+        if topUpTarget != status.topUpTarget { topUpTarget = status.topUpTarget }
+        if chargeHoldDriftWarning != status.chargeHoldDriftWarning {
+            chargeHoldDriftWarning = status.chargeHoldDriftWarning
+        }
         if helperError != status.lastHardwareError {
             helperError = status.lastHardwareError
             lastError = status.lastHardwareError
@@ -308,16 +372,65 @@ final class AppViewModel: ObservableObject {
            snoozed > settings.extra.calibrationSnoozedUntil ?? .distantPast {
             saveSettings { $0.extra.calibrationSnoozedUntil = snoozed }
         }
-        guard isNew else { return }
-        saveSettings {
-            if supportsNativeLimit, !$0.extra.helperAdopted, let chosen = $0.preferredLimit, chosen != 80 {
-                $0.mode = .manual
-                $0.manualUpperLimit = chosen
+
+        if isNew {
+            lastSeenDaemonEpoch = status.daemonEpoch
+            lastSeenDaemonRevision = status.settingsRevision
+            saveSettings {
+                if supportsNativeLimit, !$0.extra.helperAdopted, let chosen = $0.preferredLimit, chosen != 80 {
+                    $0.mode = .manual
+                    $0.manualUpperLimit = chosen
+                }
+                $0.extra.helperAdopted = true
+                $0.topUp = nil
             }
-            $0.extra.helperAdopted = true
-            $0.topUp = nil // The helper keeps its own.
+            persistAndSyncSettings()
+            return
         }
-        persistAndSyncSettings()
+
+        if fromAppWrite {
+            lastSeenDaemonEpoch = status.daemonEpoch
+            lastSeenDaemonRevision = max(lastSeenDaemonRevision ?? 0, status.settingsRevision)
+            return
+        }
+
+        let epochChanged = !status.daemonEpoch.isEmpty
+            && lastSeenDaemonEpoch != nil
+            && lastSeenDaemonEpoch != status.daemonEpoch
+        if epochChanged {
+            lastSeenDaemonEpoch = status.daemonEpoch
+            lastSeenDaemonRevision = status.settingsRevision
+            if !isSendingHelperCommands && status.settingsRevision > 0 {
+                let remote = status.settings
+                saveSettings {
+                    $0.mode = remote.mode
+                    $0.manualUpperLimit = remote.manualUpperLimit
+                    $0.manualSailingEnabled = remote.manualSailingEnabled
+                    $0.manualSailingLower = remote.manualSailingLower
+                    $0.extra.lowPower = remote.extra.lowPower
+                    $0.extra.highPower = remote.extra.highPower
+                }
+            }
+            return
+        }
+
+        if !isSendingHelperCommands,
+           let seen = lastSeenDaemonRevision,
+           status.settingsRevision > seen {
+            lastSeenDaemonRevision = status.settingsRevision
+            let remote = status.settings
+            saveSettings {
+                $0.mode = remote.mode
+                $0.manualUpperLimit = remote.manualUpperLimit
+                $0.manualSailingEnabled = remote.manualSailingEnabled
+                $0.manualSailingLower = remote.manualSailingLower
+                $0.extra.lowPower = remote.extra.lowPower
+                $0.extra.highPower = remote.extra.highPower
+            }
+        } else if lastSeenDaemonRevision == nil {
+            lastSeenDaemonEpoch = status.daemonEpoch
+            lastSeenDaemonRevision = status.settingsRevision
+        }
     }
 
     var isCalibrationSnoozed: Bool {
@@ -335,10 +448,16 @@ final class AppViewModel: ObservableObject {
         persistAndSyncSettings()
     }
 
+    var activeTopUpTarget: Int? {
+        if usesNativeLimit { return settings.topUp?.targetPercent }
+        return decision?.topUpActive == true ? (topUpTarget ?? 100) : nil
+    }
+
     /// Where charging stops at the moment.
     var currentLimit: Int {
+        if let target = activeTopUpTarget { return target }
         if usesNativeLimit { return nativeLimit?.effectiveLimit ?? 100 }
-        return decision?.topUpActive == true ? 100 : settings.effectivePolicy.upperLimit
+        return settings.effectivePolicy.upperLimit
     }
 
     func persistAndSyncSettings(clearsUndo: Bool = true) {
@@ -409,6 +528,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         guard decision?.calibrationStage ?? .idle == .idle else { return }
+        noteManualPolicyChange()
         lastError = nil
         settingsBeforePreset = settings
         nativeLimitBeforePreset = nativeLimit?.effectiveLimit
@@ -457,10 +577,25 @@ final class AppViewModel: ObservableObject {
 
     private static let knownConflictBundlePrefixes = [
         "com.apphousekitchen.aldente",
+        "com.opendente",
         "software.micropixels.batfi",
         "com.appgineers.energiza",
         "com.mhaeuser.battery-toolkit"
     ]
+
+    var residualConflicts: [InstalledConflict] {
+        installedConflicts.filter { !$0.isRunning }
+    }
+
+    func copyConflictRemovalCommand(_ conflict: InstalledConflict) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(conflict.removalCommand, forType: .string)
+        copiedConflictID = conflict.id
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if copiedConflictID == conflict.id { copiedConflictID = nil }
+        }
+    }
 
     func terminateConflictApps() {
         let ownBundleID = Bundle.main.bundleIdentifier?.lowercased()
@@ -496,7 +631,8 @@ final class AppViewModel: ObservableObject {
         let block = settings.agentAwake.block(
             percentage: snapshot.percentage,
             onBattery: !snapshot.externalConnected,
-            overheated: ProcessInfo.processInfo.thermalState == .critical
+            overheated: ProcessInfo.processInfo.thermalState == .critical,
+            unplugConfirmed: isConfirmedUnplugged
         )
         if let session = settings.agentAwake.session, block != nil || session.isExpired(at: Date()) {
             saveSettings { $0.agentAwake.session = nil }
@@ -505,20 +641,42 @@ final class AppViewModel: ObservableObject {
             sessionNotice = "\(time) \(reason)"
             notify(.awakeEnded, detail: reason)
         }
-        let paused = workingAgents.isEmpty ? nil : block.map { l.agentPausedReason($0) }
+        let watchedIDs = Set(settings.extra.awakeWatchedAppBundleIDs.map { $0.lowercased() })
+        let matchedApps: [String]
+        if watchedIDs.isEmpty {
+            matchedApps = []
+        } else {
+            var names: [String] = []
+            for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+                guard let id = app.bundleIdentifier?.lowercased(), watchedIDs.contains(id) else { continue }
+                names.append(app.localizedName ?? id)
+            }
+            matchedApps = Array(Set(names)).sorted()
+        }
+        if activeAwakeWatchedApps != matchedApps { activeAwakeWatchedApps = matchedApps }
+
+        let cpuActive = cpuAwakeTrigger.update(
+            usagePercent: currentCPUUsagePercent,
+            thresholdPercent: settings.extra.awakeCPUThresholdPercent,
+            sustainSeconds: settings.extra.awakeCPUSustainSeconds
+        )
+        if isCPUAwakeActive != cpuActive { isCPUAwakeActive = cpuActive }
+
+        let customAwakeActive = !matchedApps.isEmpty || cpuActive
+        let paused = (workingAgents.isEmpty && !customAwakeActive) ? nil : block.map { l.agentPausedReason($0) }
         let notice = paused ?? sessionNotice
         if awakeNotice != notice { awakeNotice = notice }
-        let isCalibrating = decision?.phase == .calibrating
+        let isCalibrating = decision?.phase == .calibrating && !isCalibrationPaused
         let isDischarging = decision?.phase == .discharging
         let isFilling = settings.extra.keepsAwakeUntilLimit && snapshot.isCharging && snapshot.percentage < currentLimit
         let keepAwakeForDischarge = settings.extra.keepsAwakeWhileDischarging && (isCalibrating || isDischarging)
         let safeForWake = block != .overheated
         let holdLidForDischarge = keepAwakeForDischarge && settings.extra.allowsClamshellDischarge && block == nil
-        let holdLidForAgents = !workingAgents.isEmpty && settings.extra.agentAwakeCoversLid && block == nil
+        let holdLidForAgents = (!workingAgents.isEmpty || customAwakeActive) && settings.extra.agentAwakeCoversLid && block == nil
         let status = awakeGuard.tick(
             settings: settings.agentAwake,
             workingAgents: block == nil ? workingAgents : [],
-            forceAwake: (isCalibrating && safeForWake) || ((keepAwakeForDischarge || isFilling) && block == nil),
+            forceAwake: (isCalibrating && safeForWake) || ((keepAwakeForDischarge || isFilling || customAwakeActive) && block == nil),
             holdLid: holdLidForDischarge || holdLidForAgents
         )
         if awakeStatus != status { awakeStatus = status }
@@ -527,12 +685,14 @@ final class AppViewModel: ObservableObject {
 
     func setMode(_ mode: BatteryControlMode) {
         guard helperConnected else { return askForHelper() }
+        noteManualPolicyChange()
         settings.mode = mode
         persistAndSyncSettings()
     }
 
     func resetManualToOptimal() {
         guard helperConnected else { return askForHelper() }
+        noteManualPolicyChange()
         settings.resetManualToOptimal()
         settings.mode = .autoOptimal
         persistAndSyncSettings()
@@ -541,6 +701,7 @@ final class AppViewModel: ObservableObject {
     // MARK: - Charging
 
     func setLimit(_ percent: Int) {
+        noteManualPolicyChange()
         if usesNativeLimit {
             guard NativeChargeLimitClient.supportedRange.contains(percent) else { return askForHelper() }
             setNativeLimit(percent)
@@ -588,21 +749,33 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleTopUp() {
+        if isTopUpActive {
+            clearPresetUndo()
+            if usesNativeLimit {
+                if let session = settings.topUp {
+                    writeNativeLimit(session.restoreLimit, topUp: nil)
+                }
+                return
+            }
+            guard helperConnected else { return askForHelper() }
+            sendHelperCommand(.cancelTopUp)
+            return
+        }
+        startTopUp(target: 100)
+    }
+
+    func startTopUp(target: Int) {
+        let clamped = max(55, min(100, target))
         clearPresetUndo()
         if usesNativeLimit {
-            if let session = settings.topUp {
-                writeNativeLimit(session.restoreLimit, topUp: nil)
-            } else if let limit = nativeLimit?.effectiveLimit, limit < 100 {
-                writeNativeLimit(100, topUp: TopUpSession(restoreLimit: limit))
-            }
+            guard limitOptions.contains(clamped) else { return askForHelper() }
+            let restore = settings.topUp?.restoreLimit ?? (nativeLimit?.effectiveLimit ?? 80)
+            guard restore < clamped else { return }
+            writeNativeLimit(clamped, topUp: TopUpSession(restoreLimit: restore, targetPercent: clamped))
             return
         }
         guard helperConnected else { return askForHelper() }
-        if decision?.topUpActive == true {
-            sendHelperCommand(.cancelTopUp)
-        } else {
-            sendHelperCommand(.startTopUp)
-        }
+        sendHelperCommand(clamped == 100 ? .startTopUp : .startTopUpTarget(clamped))
     }
 
     func toggleCalibration() {
@@ -613,6 +786,11 @@ final class AppViewModel: ObservableObject {
         } else {
             sendHelperCommand(.startCalibration)
         }
+    }
+
+    func toggleCalibrationPause() {
+        guard helperConnected, decision?.calibrationStage != .idle else { return }
+        sendHelperCommand(isCalibrationPaused ? .resumeCalibration : .pauseCalibration)
     }
 
     func setAutoCalibration(_ on: Bool) {
@@ -646,7 +824,8 @@ final class AppViewModel: ObservableObject {
             } else {
                 setMode(.autoOptimal)
             }
-        case .topUp: if !isTopUpActive { toggleTopUp() }
+        case .topUp: if !isTopUpActive { startTopUp(target: 100) }
+        case .topUpTarget(let percent): startTopUp(target: percent)
         case .normalCharging: resumeCharging()
         case .pauseCharging: pauseCharging()
         case .discharge(let percent): discharge(to: percent)
@@ -684,6 +863,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func applyQuickProfile(upper: Int, sailingLower: Int) {
+        noteManualPolicyChange()
         if usesNativeLimit {
             setLimit(upper)
             return
@@ -694,6 +874,197 @@ final class AppViewModel: ObservableObject {
         settings.manualSailingEnabled = upper < 100
         settings.manualSailingLower = min(sailingLower, max(40, upper - 5))
         persistAndSyncSettings()
+    }
+
+    // MARK: - Background App Throttling & App/CPU Awake
+
+    func isAppRegisteredForThrottling(_ bundleID: String) -> Bool {
+        let lowered = bundleID.lowercased()
+        return settings.extra.throttledAppBundleIDs.contains { $0.lowercased() == lowered }
+    }
+
+    func toggleAppThrottling(bundleID: String) {
+        let lowered = bundleID.lowercased()
+        if settings.extra.throttledAppBundleIDs.contains(where: { $0.lowercased() == lowered }) {
+            settings.extra.throttledAppBundleIDs.removeAll { $0.lowercased() == lowered }
+        } else {
+            settings.extra.throttledAppBundleIDs.append(bundleID)
+            settings.extra.appThrottlingEnabled = true
+        }
+        settings.sanitize()
+        persistAndSyncSettings()
+        reconcileAppThrottling()
+    }
+
+    func removeThrottledApp(_ bundleID: String) {
+        let lowered = bundleID.lowercased()
+        settings.extra.throttledAppBundleIDs.removeAll { $0.lowercased() == lowered }
+        persistAndSyncSettings()
+        reconcileAppThrottling()
+    }
+
+    func terminateEnergyApp(_ app: NSRunningApplication) {
+        if let bundleID = app.bundleIdentifier {
+            appThrottleController.restoreBeforeQuit(bundleID: bundleID)
+            let active = appThrottleController.activelyThrottledBundleIDs
+            if activelyThrottledBundleIDs != active {
+                activelyThrottledBundleIDs = active
+            }
+        }
+        app.terminate()
+    }
+
+    func reconcileAppThrottling() {
+        let isForceDischarging = decision?.action == .forceDischarge
+            || decision?.phase == .discharging
+            || (decision?.phase == .calibrating
+                && (decision?.calibrationStage == .dischargingTo15 || decision?.calibrationStage == .dischargingToTarget))
+        let isOnBattery = !snapshot.externalConnected && !isForceDischarging
+        appThrottleController.reconcile(
+            enabled: settings.extra.appThrottlingEnabled,
+            isOnBattery: isOnBattery,
+            throttledBundleIDs: settings.extra.throttledAppBundleIDs
+        )
+        let active = appThrottleController.activelyThrottledBundleIDs
+        if activelyThrottledBundleIDs != active {
+            activelyThrottledBundleIDs = active
+        }
+    }
+
+    func addAwakeWatchedApp(_ bundleID: String) {
+        let lowered = bundleID.lowercased()
+        guard !settings.extra.awakeWatchedAppBundleIDs.contains(where: { $0.lowercased() == lowered }) else { return }
+        settings.extra.awakeWatchedAppBundleIDs.append(bundleID)
+        settings.sanitize()
+        persistAndSyncSettings()
+    }
+
+    func removeAwakeWatchedApp(_ bundleID: String) {
+        let lowered = bundleID.lowercased()
+        settings.extra.awakeWatchedAppBundleIDs.removeAll { $0.lowercased() == lowered }
+        persistAndSyncSettings()
+    }
+
+    // MARK: - Context Profiles
+
+    private func noteManualPolicyChange() {
+        guard !isApplyingContextProfile else { return }
+        if let active = activeContextProfile {
+            overriddenContextRuleID = active.id
+            activeContextProfile = nil
+        }
+        if settings.extra.basePolicyBackup != nil {
+            settings.extra.basePolicyBackup = nil
+        }
+    }
+
+    func reapplyContextProfile() {
+        overriddenContextRuleID = nil
+        evaluateContextProfiles()
+    }
+
+    func evaluateContextProfiles() {
+        let rules = settings.extra.contextProfiles
+        guard !rules.isEmpty || settings.extra.basePolicyBackup != nil else {
+            if activeContextProfile != nil { activeContextProfile = nil }
+            return
+        }
+        guard canControlCharging, !isTopUpActive, (decision?.calibrationStage ?? .idle) == .idle else {
+            return
+        }
+        let ctx = EvaluationContext(
+            hasExternalDisplay: SystemHooks.displayTopology.hasExternal,
+            externalConnected: snapshot.externalConnected,
+            adapterWatts: snapshot.adapterWatts,
+            date: Date()
+        )
+        let matched = ContextProfileEngine.matchingRule(in: rules, context: ctx)
+        if matched?.id != overriddenContextRuleID {
+            overriddenContextRuleID = nil
+        }
+
+        if let matched, overriddenContextRuleID != matched.id {
+            if usesNativeLimit && matched.upperLimit < 80 {
+                return
+            }
+            if activeContextProfile != matched { activeContextProfile = matched }
+            isApplyingContextProfile = true
+            defer { isApplyingContextProfile = false }
+
+            if settings.extra.basePolicyBackup == nil {
+                settings.extra.basePolicyBackup = BasePolicyBackup(
+                    mode: settings.mode,
+                    manualUpperLimit: settings.manualUpperLimit,
+                    manualSailingEnabled: settings.manualSailingEnabled,
+                    manualSailingLower: settings.manualSailingLower,
+                    preferredLimit: usesNativeLimit ? (nativeLimit?.effectiveLimit ?? settings.preferredLimit) : settings.preferredLimit,
+                    lowPower: settings.extra.lowPower,
+                    highPower: settings.extra.highPower,
+                    activeRuleID: matched.id,
+                    appliedPowerMode: matched.powerMode != nil
+                )
+            } else if settings.extra.basePolicyBackup?.activeRuleID != matched.id {
+                settings.extra.basePolicyBackup?.activeRuleID = matched.id
+                if matched.powerMode != nil {
+                    settings.extra.basePolicyBackup?.appliedPowerMode = true
+                }
+            }
+
+            if usesNativeLimit {
+                let target = max(80, min(100, matched.upperLimit))
+                if nativeLimit?.effectiveLimit != target && !isApplyingLimit {
+                    writeNativeLimit(target, topUp: nil)
+                }
+                try? settingsStore.save(settings)
+            } else if helperConnected {
+                let desiredUpper = max(50, min(100, matched.upperLimit))
+                let desiredSailingEnabled = matched.sailingLower != nil ? (desiredUpper < 100) : settings.manualSailingEnabled
+                let desiredSailingLower = matched.sailingLower.map { max(40, min(desiredUpper - 2, $0)) }
+                    ?? min(settings.manualSailingLower, max(40, desiredUpper - 5))
+                var changed = false
+                if settings.mode != .manual { settings.mode = .manual; changed = true }
+                if settings.manualUpperLimit != desiredUpper { settings.manualUpperLimit = desiredUpper; changed = true }
+                if settings.manualSailingEnabled != desiredSailingEnabled { settings.manualSailingEnabled = desiredSailingEnabled; changed = true }
+                if settings.manualSailingLower != desiredSailingLower { settings.manualSailingLower = desiredSailingLower; changed = true }
+                let wantsPowerMode = matched.powerMode.flatMap { pm in
+                    (pm != .highPower || powerCapabilities.supportsHighPower) ? pm : nil
+                }
+                if wantsPowerMode != nil {
+                    if settings.extra.lowPower != .unmanaged { settings.extra.lowPower = .unmanaged; changed = true }
+                    if settings.extra.highPower != .unmanaged { settings.extra.highPower = .unmanaged; changed = true }
+                }
+                if changed { persistAndSyncSettings(clearsUndo: false) }
+                if let pm = wantsPowerMode, activePowerMode != pm {
+                    sendHelperCommand(.setPowerMode(pm))
+                }
+            }
+            return
+        }
+
+        if matched == nil {
+            if activeContextProfile != nil { activeContextProfile = nil }
+            guard let backup = settings.extra.basePolicyBackup else { return }
+            isApplyingContextProfile = true
+            defer { isApplyingContextProfile = false }
+            settings.extra.basePolicyBackup = nil
+            settings.mode = backup.mode
+            settings.manualUpperLimit = backup.manualUpperLimit
+            settings.manualSailingEnabled = backup.manualSailingEnabled
+            settings.manualSailingLower = backup.manualSailingLower
+            settings.extra.lowPower = backup.lowPower
+            settings.extra.highPower = backup.highPower
+            if usesNativeLimit {
+                try? settingsStore.save(settings)
+                if let prev = backup.preferredLimit, prev != nativeLimit?.effectiveLimit, !isApplyingLimit {
+                    writeNativeLimit(prev, topUp: nil)
+                }
+            } else if helperConnected {
+                persistAndSyncSettings(clearsUndo: false)
+                if backup.appliedPowerMode && backup.lowPower == .unmanaged && backup.highPower == .unmanaged {
+                    sendHelperCommand(.setPowerMode(.automatic))
+                }
+            }
+        }
     }
 
     private func syncHotkeys() {
@@ -912,6 +1283,7 @@ final class AppViewModel: ObservableObject {
     /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
     /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
+        appThrottleController.prepareForTermination()
         hotkeys.unregisterAll()
         systemHooks.stop()
         awakeGuard.stop()
@@ -962,7 +1334,8 @@ final class AppViewModel: ObservableObject {
             switch session.next(
                 snapshot: snapshot,
                 limit: limit,
-                autoCancelHours: settings.extra.topUpAutoCancelHours
+                autoCancelHours: settings.extra.topUpAutoCancelHours,
+                unplugConfirmed: isConfirmedUnplugged
             ) {
             case .keep(let updated):
                 if updated != session { saveTopUp(updated) }
@@ -1073,6 +1446,6 @@ final class AppViewModel: ObservableObject {
             return
         }
         lastError = status.lastHardwareError
-        if helperConnected { applyHelperStatus(status) }
+        if helperConnected { applyHelperStatus(status, fromAppWrite: true) }
     }
 }

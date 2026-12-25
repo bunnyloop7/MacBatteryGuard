@@ -8,22 +8,28 @@ enum SelfTestRunner {
         charging: Bool = true,
         ac: Bool = true,
         full: Bool = false,
-        tempC: Double = 30.0
+        tempC: Double = 30.0,
+        powerW: Double? = nil,
+        smcBatteryPowerW: Double? = nil,
+        notChargingReason: UInt64? = nil
     ) -> BatterySnapshot {
-        BatterySnapshot(
+        let effectivePower = powerW ?? (charging ? 31.2 : 0.0)
+        return BatterySnapshot(
             percentage: pct,
             isCharging: charging,
             externalConnected: ac,
             fullyCharged: full,
             temperatureC: tempC,
             voltageV: 12.5,
-            amperageA: charging ? 2.5 : 0.0,
-            powerW: charging ? 31.2 : 0.0,
+            amperageA: effectivePower / 12.5,
+            powerW: effectivePower,
             adapterWatts: ac ? 70 : 0,
             cycleCount: 38,
             healthPercent: 97.3,
             designCapacityMAh: 6249,
-            maxCapacityMAh: 6078
+            maxCapacityMAh: 6078,
+            smcBatteryPowerW: smcBatteryPowerW,
+            notChargingReason: notChargingReason
         )
     }
 
@@ -99,16 +105,19 @@ enum SelfTestRunner {
             "Thermal Guard pauses at >=36C and resumes at <=33C"
         )
 
-        // 6. Top Up 100% + auto-reset on unplug
+        // 6. Top Up 100% + auto-reset on confirmed unplug
         var topUpEngine = BatteryPolicyEngine()
+        let topUpT0 = Date(timeIntervalSince1970: 1_800_000_000)
         topUpEngine.startTopUp()
-        let t1 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 85), settings: defaults, capabilities: legacyCaps)
-        let t2 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 100, charging: false, full: true), settings: defaults, capabilities: legacyCaps)
-        let t3 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 95, charging: false, ac: false), settings: defaults, capabilities: legacyCaps)
+        let t1 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 85), settings: defaults, capabilities: legacyCaps, now: topUpT0)
+        let t2 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 100, charging: false, full: true), settings: defaults, capabilities: legacyCaps, now: topUpT0.addingTimeInterval(5))
+        let t3Brief = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 99, charging: false, ac: false), settings: defaults, capabilities: legacyCaps, now: topUpT0.addingTimeInterval(10))
+        let t3 = topUpEngine.evaluate(snapshot: makeSnapshot(pct: 95, charging: false, ac: false), settings: defaults, capabilities: legacyCaps, now: topUpT0.addingTimeInterval(26))
         check(
             t1.phase == .topUpCharging && t2.phase == .topUpFull && t2.topUpActive
+                && t3Brief.phase == .onBattery && t3Brief.topUpActive
                 && t3.phase == .onBattery && !t3.topUpActive,
-            "Top Up 100% charges to full and auto-resets after unplug"
+            "Top Up 100% charges to full and auto-resets after confirmed unplug"
         )
 
         // 7. Full Calibration 4-stage state machine
@@ -161,13 +170,14 @@ enum SelfTestRunner {
             "macOS limit: Top Up yields when the limit was changed elsewhere"
         )
         check(
-            NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false), limit: 80) == .drainingToLimit
+            NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false, powerW: -12.0), limit: 80) == .drainingToLimit
+                && NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false, powerW: 0.0), limit: 80) == .waiting
                 && NativeChargePhase(snapshot: makeSnapshot(pct: 80, charging: false), limit: 80) == .holding
                 && NativeChargePhase(snapshot: makeSnapshot(pct: 70, charging: false), limit: 80) == .waiting
                 && NativeChargePhase(snapshot: makeSnapshot(pct: 70), limit: 80) == .charging
                 && NativeChargePhase(snapshot: makeSnapshot(pct: 100, charging: false), limit: 100) == .full
                 && NativeChargePhase(snapshot: makeSnapshot(pct: 83, charging: false, ac: false), limit: 80) == .onBattery,
-            "macOS limit: display state follows charge, limit and power source"
+            "macOS limit: display state follows charge, limit, live power direction, and power source"
         )
 
         // 10. Out-of-range limits never reach macOS, and older settings files still load
@@ -261,6 +271,9 @@ enum SelfTestRunner {
         // 16. Premium feature additions: Top Up auto-cancel, After macOS Calibration, High Power Mode,
         // health history & CSV, rolling power averages, extended alerts & links, conflict list
         checkPremiumAdditions(check)
+
+        // 17. v0.3.0 additions (items 1-9)
+        checkV030Additions(check)
 
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
@@ -394,7 +407,7 @@ enum SelfTestRunner {
         for _ in 0..<50 { mac.round(low) }
         let full = mac.percentage
         mac.plugged = false
-        for _ in 0..<3 { mac.round(low) }
+        for _ in 0..<4 { mac.round(low) }
         mac.plugged = true
         for _ in 0..<60 { mac.round(low) }
         check(
@@ -853,7 +866,7 @@ enum SelfTestRunner {
         let stuckAt85 = NativeLimitState(target: 85, isEnforced: true)
         var snappedTarget: Int?
         for step in 0..<5 {
-            if let write = snapKeeper.next(desired: 83, current: stuckAt85, now: now.addingTimeInterval(Double(step) * 5)) {
+            if let write = snapKeeper.next(desired: 83, current: stuckAt85, now: now.addingTimeInterval(Double(step) * 15)) {
                 snappedTarget = write
             }
         }
@@ -1177,6 +1190,517 @@ enum SelfTestRunner {
             gravityIdle.isEmpty && gravityBusy == ["agy"] && gravityQuiet.isEmpty && gravityWriting == ["agy"],
             "Agents: Antigravity counts while it runs or writes steps",
             "\(gravityIdle) \(gravityBusy) \(gravityQuiet) \(gravityWriting)"
+        )
+    }
+
+    private static func checkV030Additions(_ check: (Bool, String, String) -> Void) {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Item 1a: PowerdChargePolicy plist parsing (active, terminated, multi-policy min, corrupt)
+        let innerArchive: [String: Any] = [
+            "$version": 100000,
+            "$archiver": "NSKeyedArchiver",
+            "$objects": [
+                "$null",
+                ["soclimit": 50, "terminated": true],
+                ["soclimit": 80, "terminated": false],
+                ["soclimit": 60, "terminated": false]
+            ]
+        ]
+        let innerData = try? PropertyListSerialization.data(fromPropertyList: innerArchive, format: .binary, options: 0)
+        let outerPlist: [String: Any] = ["policies": innerData ?? Data()]
+        let outerData = try? PropertyListSerialization.data(fromPropertyList: outerPlist, format: .binary, options: 0)
+        let parsedLimit = outerData.flatMap { PowerdChargePolicy.enforcedLimit(plistData: $0) }
+        let emptyArchive: [String: Any] = ["$objects": ["$null", ["soclimit": 65, "terminated": true]]]
+        let emptyOuter = (try? PropertyListSerialization.data(fromPropertyList: emptyArchive, format: .binary, options: 0))
+            .flatMap { try? PropertyListSerialization.data(fromPropertyList: ["policies": $0], format: .binary, options: 0) }
+        let parsedTerminated = emptyOuter.flatMap { PowerdChargePolicy.enforcedLimit(plistData: $0) }
+        let parsedCorrupt = PowerdChargePolicy.enforcedLimit(plistData: Data("not a plist".utf8))
+        let parsedMissing = PowerdChargePolicy.enforcedLimit(plistPath: "/nonexistent/path/powerd.plist")
+        check(
+            parsedLimit == 60 && parsedTerminated == nil && parsedCorrupt == nil && parsedMissing == nil,
+            "Item 1: PowerdChargePolicy parses active soclimit from keyed-archive plist and handles invalid/missing safely",
+            "\(String(describing: parsedLimit)) \(String(describing: parsedTerminated))"
+        )
+
+        // Item 1b: NotChargingReason bit flags + CHNC little-endian decoding
+        let chncBytes: [UInt8] = [0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]
+        let decodedCHNC = SMCClient.decodeUInt64LE(chncBytes).map(NotChargingReason.init(rawValue:))
+        check(
+            decodedCHNC == .systemChargeLimit
+                && NotChargingReason.systemChargeLimit.holdsChargeBack
+                && NotChargingReason.inhibitedCH0C.holdsChargeBack
+                && NotChargingReason.inhibitedCH0BOrCH0K.holdsChargeBack
+                && NotChargingReason.adapterDisabledCH0I.holdsChargeBack
+                && NotChargingReason.adapterDisabledCH0J.holdsChargeBack
+                && !NotChargingReason.batteryFull.holdsChargeBack
+                && !NotChargingReason.noCharger.holdsChargeBack
+                && !NotChargingReason([.batteryFull, .noCharger]).holdsChargeBack
+                && SMCClient.decodeUInt64LE([0x01, 0x02]) == nil,
+            "Item 1: NotChargingReason decodes 8-byte LE CHNC and classifies holdsChargeBack accurately",
+            "\(String(describing: decodedCHNC?.rawValue))"
+        )
+
+        // Item 1c: Frozen hold limit on macOSLimit (snap >=80% to 5% step, integer <80%, no per-tick chasing, unfreeze)
+        var freezeEngine = BatteryPolicyEngine()
+        var freezeSettings = AppSettings(mode: .manual)
+        freezeSettings.manualUpperLimit = 70
+        freezeSettings.manualSailingLower = 60
+        freezeSettings.extra.drainsToLimit = false
+        let f1 = freezeEngine.evaluate(snapshot: makeSnapshot(pct: 83, charging: false), settings: freezeSettings, capabilities: SimulatedMac.caps, now: now)
+        let fLimit1 = freezeEngine.macOSLimit(for: f1, percentage: 83, settings: freezeSettings)
+        let f2 = freezeEngine.evaluate(snapshot: makeSnapshot(pct: 79, charging: false), settings: freezeSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(5))
+        let fLimit2 = freezeEngine.macOSLimit(for: f2, percentage: 79, settings: freezeSettings)
+        freezeSettings.extra.drainsToLimit = true
+        freezeSettings.manualUpperLimit = 65
+        let f3 = freezeEngine.evaluate(snapshot: makeSnapshot(pct: 79, charging: false), settings: freezeSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(10))
+        let fLimit3 = freezeEngine.macOSLimit(for: f3, percentage: 79, settings: freezeSettings)
+        freezeEngine.hold(at: 74)
+        let p1 = freezeEngine.evaluate(snapshot: makeSnapshot(pct: 74, charging: false), settings: freezeSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(15))
+        let pLimit1 = freezeEngine.macOSLimit(for: p1, percentage: 74, settings: freezeSettings)
+        let p2 = freezeEngine.evaluate(snapshot: makeSnapshot(pct: 72, charging: false), settings: freezeSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(20))
+        let pLimit2 = freezeEngine.macOSLimit(for: p2, percentage: 72, settings: freezeSettings)
+        check(
+            fLimit1 == 80 && fLimit2 == 80 && fLimit3 == 65 && pLimit1 == 74 && pLimit2 == 74,
+            "Item 1: macOSLimit freezes hold limit once on entry (5%-snap >=80%, integer <80%) and unfreezes on exit/lower",
+            "\(String(describing: fLimit1)) \(String(describing: fLimit2)) \(String(describing: fLimit3)) \(String(describing: pLimit1)) \(String(describing: pLimit2))"
+        )
+
+        // Item 1d: ChargeLimitKeeper powerd verification & unplug tolerance
+        var powerdKeeper = ChargeLimitKeeper(settleTime: 15)
+        let state60 = NativeLimitState(target: 60, isEnforced: true)
+        var writesOnMismatch: [Int] = []
+        for step in 0..<5 {
+            if let w = powerdKeeper.next(
+                desired: 60, current: state60, externalConnected: true, enforcedLimit: 80,
+                now: now.addingTimeInterval(Double(step) * 15)
+            ) {
+                writesOnMismatch.append(w)
+            }
+        }
+        var unpluggedKeeper = ChargeLimitKeeper(settleTime: 15)
+        for step in 0..<6 {
+            _ = unpluggedKeeper.next(
+                desired: 60, current: NativeLimitState(target: 80, isEnforced: true),
+                externalConnected: false, enforcedLimit: nil,
+                now: now.addingTimeInterval(Double(step) * 15)
+            )
+        }
+        check(
+            !powerdKeeper.acceptsLowLimits && writesOnMismatch.last == 80
+                && unpluggedKeeper.acceptsLowLimits && !unpluggedKeeper.isContested,
+            "Item 1: ChargeLimitKeeper verifies powerd enforcedLimit on AC and ignores powerd absence on battery",
+            "\(writesOnMismatch) \(powerdKeeper.acceptsLowLimits) \(unpluggedKeeper.acceptsLowLimits)"
+        )
+
+        // Item 1e: ChargeHoldDriftMonitor + AlertKind.chargeLimitDrift
+        var drift = ChargeHoldDriftMonitor()
+        let d0 = drift.update(externalConnected: true, isCharging: true, percentage: 80, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now)
+        let d59 = drift.update(externalConnected: true, isCharging: true, percentage: 81, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(59))
+        let d60 = drift.update(externalConnected: true, isCharging: true, percentage: 81, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(60))
+        let d90 = drift.update(externalConnected: true, isCharging: true, percentage: 82, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(90))
+        let d120 = drift.update(externalConnected: true, isCharging: true, percentage: 82, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(120))
+        let d600 = drift.update(externalConnected: true, isCharging: true, percentage: 85, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(600))
+        let d605 = drift.update(externalConnected: true, isCharging: true, percentage: 85, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(605))
+        let warnedFlag = drift.hasWarned
+        let dRecovered = drift.update(externalConnected: true, isCharging: false, percentage: 80, limitInForce: 80, holdIsAttributed: true, isExempt: false, now: now.addingTimeInterval(610))
+        let c2Start = drift.update(externalConnected: true, isCharging: false, percentage: 85, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(700))
+        let c2Reapply = drift.update(externalConnected: true, isCharging: false, percentage: 85, limitInForce: 80, holdIsAttributed: false, isExempt: false, now: now.addingTimeInterval(760))
+        var driftAlertTracker = AlertTracker()
+        _ = driftAlertTracker.update(snapshot: makeSnapshot(pct: 80), limit: 80, decision: nil, lowLevel: 20, hotC: 40, isSlowCharger: false, chargeHoldDriftWarning: false, calibrationCompletedDate: nil, calibrationSnoozed: false)
+        let driftAlerts = driftAlertTracker.update(snapshot: makeSnapshot(pct: 85), limit: 80, decision: nil, lowLevel: 20, hotC: 40, isSlowCharger: false, chargeHoldDriftWarning: true, calibrationCompletedDate: nil, calibrationSnoozed: false)
+        check(
+            d0 == .none && d59 == .none && d60 == .reapply && d90 == .none && d120 == .reapply
+                && d600 == .warnTheUser && d605 == .none && warnedFlag && dRecovered == .none && !drift.hasWarned
+                && c2Start == .none && c2Reapply == .reapply && driftAlerts.contains(.chargeLimitDrift),
+            "Item 1: ChargeHoldDriftMonitor reapplies at 60s intervals, warns once at 600s, handles unattributed hold, and fires alert",
+            "\(d60) \(d120) \(d600) \(c2Reapply) \(driftAlerts)"
+        )
+
+        // Item 2: AppThrottleEligibility, AppThrottlePolicy.plan, coalition/audio/grace/PID-reuse safety, ledger persistence
+        let finderBlocked = !AppThrottleEligibility.isEligible(bundleID: "com.apple.finder", bundlePath: "/System/Library/CoreServices/Finder.app", isRegularApp: true)
+        let spotlightBlocked = !AppThrottleEligibility.isEligible(bundleID: "com.apple.Spotlight", bundlePath: "/Applications/Spotlight.app", isRegularApp: true)
+        let ownBlocked = !AppThrottleEligibility.isEligible(bundleID: "com.bunnyloop7.MacBatteryGuard", bundlePath: "/Applications/MacBatteryGuard.app", isRegularApp: true, ownBundleID: "com.bunnyloop7.MacBatteryGuard")
+        let sysPathBlocked = !AppThrottleEligibility.isEligible(bundleID: "com.example.sys", bundlePath: "/System/Library/App.app", isRegularApp: true)
+        let agentBlocked = !AppThrottleEligibility.isEligible(bundleID: "com.example.agent", bundlePath: "/Applications/Agent.app", isRegularApp: true, isAgentOrBackgroundOnly: true)
+        let userAllowed = AppThrottleEligibility.isEligible(bundleID: "com.example.browser", bundlePath: "/Applications/Browser.app", isRegularApp: true, ownBundleID: "com.bunnyloop7.MacBatteryGuard")
+
+        let idA = ProcessIdentity(pid: 100, startSec: 1000, startUsec: 1)
+        let idAHelper = ProcessIdentity(pid: 101, startSec: 1001, startUsec: 2)
+        let idAudio = ProcessIdentity(pid: 200, startSec: 1002, startUsec: 3)
+        let idGrace = ProcessIdentity(pid: 300, startSec: 1003, startUsec: 4)
+        let idReused = ProcessIdentity(pid: 400, startSec: 9999, startUsec: 9)
+        let idOwn = ProcessIdentity(pid: 900, startSec: 1000, startUsec: 0)
+        let idTerm = ProcessIdentity(pid: 500, startSec: 1000, startUsec: 5)
+        let idLaunchedFromTerm = ProcessIdentity(pid: 501, startSec: 1001, startUsec: 6)
+        let idSpawnedChild = ProcessIdentity(pid: 102, startSec: 1050, startUsec: 7)
+        let staleEntry = ThrottleLedgerEntry(identity: ProcessIdentity(pid: 400, startSec: 500, startUsec: 1), bundleID: "com.example.old", coalitionID: 44)
+        let procs = [
+            ProcessRecord(identity: idOwn, ppid: 1, uid: 501, coalitionID: 90),
+            ProcessRecord(identity: idA, ppid: 1, uid: 501, coalitionID: 10),
+            ProcessRecord(identity: idAHelper, ppid: 100, uid: 501, coalitionID: 10),
+            ProcessRecord(identity: idAudio, ppid: 1, uid: 501, coalitionID: 20),
+            ProcessRecord(identity: idGrace, ppid: 1, uid: 501, coalitionID: 30),
+            ProcessRecord(identity: idReused, ppid: 1, uid: 501, coalitionID: 40),
+            ProcessRecord(identity: idTerm, ppid: 1, uid: 501, coalitionID: 50),
+            ProcessRecord(identity: idLaunchedFromTerm, ppid: 500, uid: 501, coalitionID: 50)
+        ]
+        let runningApps = [
+            RunningAppSnapshot(pid: 100, bundleID: "com.example.browser", bundlePath: "/Applications/Browser.app", isRegularApp: true, isActive: false),
+            RunningAppSnapshot(pid: 200, bundleID: "com.example.music", bundlePath: "/Applications/Music.app", isRegularApp: true, isActive: false),
+            RunningAppSnapshot(pid: 300, bundleID: "com.example.editor", bundlePath: "/Applications/Editor.app", isRegularApp: true, isActive: false),
+            RunningAppSnapshot(pid: 500, bundleID: "com.apple.Terminal", bundlePath: "/System/Applications/Utilities/Terminal.app", isRegularApp: true, isActive: false),
+            RunningAppSnapshot(pid: 501, bundleID: "com.example.subapp", bundlePath: "/Applications/SubApp.app", isRegularApp: true, isActive: false)
+        ]
+        let targets = ["com.example.browser", "com.example.music", "com.example.editor", "com.example.subapp"]
+        let planPartialTable = AppThrottlePolicy.plan(
+            enabled: true, isOnBattery: true, throttledBundleIDs: targets,
+            runningApps: runningApps, processes: [],
+            audioActivePIDs: [], ledger: [staleEntry],
+            ownPID: 900, now: now
+        )
+        let plan1 = AppThrottlePolicy.plan(
+            enabled: true, isOnBattery: true, throttledBundleIDs: targets,
+            runningApps: runningApps, processes: procs,
+            audioActivePIDs: [200], ledger: [staleEntry],
+            deactivatedAt: ["com.example.editor": now.addingTimeInterval(-2)],
+            ownPID: 900, now: now
+        )
+        let procsWithChild = procs + [ProcessRecord(identity: idSpawnedChild, ppid: 100, uid: 501, coalitionID: 10)]
+        let planOnAC = AppThrottlePolicy.plan(
+            enabled: true, isOnBattery: false, throttledBundleIDs: targets,
+            runningApps: runningApps, processes: procsWithChild,
+            audioActivePIDs: [], ledger: plan1.demote + [staleEntry],
+            ownPID: 900, now: now
+        )
+        let planQuit = AppThrottlePolicy.plan(
+            enabled: true, isOnBattery: true, throttledBundleIDs: targets,
+            runningApps: runningApps, processes: procsWithChild,
+            audioActivePIDs: [], ledger: plan1.demote,
+            quittingBundleIDs: ["com.example.browser"],
+            ownPID: 900, now: now
+        )
+        let ledgerDir = FileManager.default.temporaryDirectory.appendingPathComponent("mbg-ledger-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ledgerDir) }
+        let ledgerStore = ThrottleLedgerStore(fileURL: ledgerDir.appendingPathComponent("throttle-ledger.json"))
+        try? ledgerStore.save(plan1.demote)
+        let loadedLedger = ledgerStore.load()
+        check(
+            finderBlocked && spotlightBlocked && ownBlocked && sysPathBlocked && agentBlocked && userAllowed
+                && planPartialTable == ThrottlePlan()
+                && Set(plan1.demote.map(\.identity)) == Set([idA, idAHelper, idLaunchedFromTerm])
+                && !plan1.demote.contains(where: { $0.identity == idTerm })
+                && plan1.restore.isEmpty && plan1.forget == [staleEntry]
+                && Set(planOnAC.restore.map(\.identity)) == Set([idA, idAHelper, idSpawnedChild, idLaunchedFromTerm])
+                && planOnAC.forget == [staleEntry]
+                && Set(planQuit.restore.map(\.identity)) == Set([idA, idAHelper, idSpawnedChild])
+                && loadedLedger == plan1.demote,
+            "Item 2: AppThrottlePolicy enforces eligibility, partial-table guard, shared-coalition narrowing, inherited-child/quit restore, PID-reuse safety, and ledger persistence",
+            "\(plan1.demote.map(\.identity.pid)) \(planOnAC.restore.map(\.identity.pid)) \(planQuit.restore.map(\.identity.pid))"
+        )
+
+        // Item 3: SBAP sign normalization, 0.0W fallback, ChargeDirection deadband, 3-state above-limit NativeChargePhase, ChargeResumeNudgeMonitor
+        let sbapCharging = SMCClient.normalizeBatteryPowerW(rawSBAP: -35.4)
+        let sbapDischarging = SMCClient.normalizeBatteryPowerW(rawSBAP: 18.2)
+        let sbapZero = SMCClient.normalizeBatteryPowerW(rawSBAP: -0.0)
+        let fallbackZeroSnap = BatterySnapshot(
+            percentage: 85, isCharging: false, externalConnected: true, fullyCharged: false,
+            temperatureC: 30, voltageV: 12.0, amperageA: -1.5, powerW: -18.0, adapterWatts: 70,
+            cycleCount: 10, healthPercent: 98, designCapacityMAh: 6000, maxCapacityMAh: 5900,
+            smcBatteryPowerW: 0.0
+        )
+        let dirChargeOverride = ChargeDirection.detect(powerW: 2.5, isCharging: false)
+        let dirDrainOverride = ChargeDirection.detect(powerW: -2.5, isCharging: true)
+        let dirDeadbandCharging = ChargeDirection.detect(powerW: 0.4, isCharging: true)
+        let dirDeadbandIdle = ChargeDirection.detect(powerW: -0.4, isCharging: false)
+        let dirUnknown = ChargeDirection.detect(powerW: nil, isCharging: false)
+        let phaseOSCal = NativeChargePhase(snapshot: makeSnapshot(pct: 85, charging: false, smcBatteryPowerW: 14.0), limit: 80)
+        let phaseDrain = NativeChargePhase(snapshot: makeSnapshot(pct: 85, charging: true, smcBatteryPowerW: -12.0), limit: 80)
+        let phaseStandby = NativeChargePhase(snapshot: makeSnapshot(pct: 85, charging: false, smcBatteryPowerW: 0.2), limit: 80)
+
+        var nudger = ChargeResumeNudgeMonitor()
+        let nWaitRaise = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 70, isIntentionalHold: false, now: now
+        )
+        let nStart = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 80, isIntentionalHold: false, now: now
+        )
+        let nFire = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 80, isIntentionalHold: false, now: now.addingTimeInterval(60)
+        )
+        let inFlight = nudger.isNudgeInFlight
+        let nRestoreByFlow = nudger.update(
+            externalConnected: true, isCharging: true, chargeDirection: .intoTheBattery,
+            percentage: 75, limitInForce: 80, notChargingReason: nil,
+            enforcedLimit: 85, isIntentionalHold: false, now: now.addingTimeInterval(70)
+        )
+        _ = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 80, isIntentionalHold: false, now: now.addingTimeInterval(80)
+        )
+        let nBlockedCooldown = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 80, isIntentionalHold: false, now: now.addingTimeInterval(150)
+        )
+        let nAfterCooldown = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 80, isIntentionalHold: false, now: now.addingTimeInterval(250)
+        )
+        let nRestoreByTimeout = nudger.update(
+            externalConnected: true, isCharging: false, chargeDirection: .idle,
+            percentage: 75, limitInForce: 80, notChargingReason: .systemChargeLimit,
+            enforcedLimit: 85, isIntentionalHold: false, now: now.addingTimeInterval(286)
+        )
+        let nudgeSub80 = ChargeResumeNudgeMonitor.nudgeTarget(for: 60)
+        let nudgeBoundary79 = ChargeResumeNudgeMonitor.nudgeTarget(for: 79)
+        let nudge85 = ChargeResumeNudgeMonitor.nudgeTarget(for: 85)
+        check(
+            sbapCharging == 35.4 && sbapDischarging == -18.2 && sbapZero == 0.0
+                && fallbackZeroSnap.chargeDirection == .outOfTheBattery
+                && dirChargeOverride == .intoTheBattery && dirDrainOverride == .outOfTheBattery
+                && dirDeadbandCharging == .intoTheBattery && dirDeadbandIdle == .idle && dirUnknown == .unknown
+                && phaseOSCal == .chargingPastLimit && phaseDrain == .drainingToLimit && phaseStandby == .waiting
+                && nWaitRaise == .none && nStart == .none
+                && nFire == .nudge(temporaryLimit: 85, restoreLimit: 80) && inFlight
+                && nRestoreByFlow == .restore(limit: 80) && !nudger.isNudgeInFlight
+                && nBlockedCooldown == .none
+                && nAfterCooldown == .nudge(temporaryLimit: 85, restoreLimit: 80)
+                && nRestoreByTimeout == .restore(limit: 80)
+                && nudgeSub80 == 63 && nudgeBoundary79 == 80 && nudge85 == 90,
+            "Item 3: SBAP sign normalization, 0W fallback, ChargeDirection ±1W deadband, 3-state phase, and ChargeResumeNudgeMonitor work",
+            "\(String(describing: sbapCharging)) \(fallbackZeroSnap.chargeDirection) \(nFire) \(String(describing: nudgeSub80))"
+        )
+
+        // Item 4: ContextProfileRule & ContextProfileEngine (midnight window, display, adapter watts, priority)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        func makeDate(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            cal.date(from: DateComponents(year: 2027, month: 1, day: day, hour: hour, minute: minute))!
+        }
+        let overnightMon = TimeWindow(startHour: 23, startMinute: 0, endHour: 7, endMinute: 0, weekdays: [2])
+        let ruleDisplay = ContextProfileRule(name: "Desk", requiresExternalDisplay: true, minAdapterWatts: 60, upperLimit: 60, sailingLower: 50)
+        let ruleNight = ContextProfileRule(name: "Night", timeWindow: overnightMon, upperLimit: 80, sailingLower: 70)
+        let ruleEmpty = ContextProfileRule(name: "Empty", upperLimit: 55)
+        let ctxDesk = EvaluationContext(hasExternalDisplay: true, externalConnected: true, adapterWatts: 70, date: makeDate(4, 23, 30))
+        let ctxNightEarlyTue = EvaluationContext(hasExternalDisplay: false, externalConnected: true, adapterWatts: 30, date: makeDate(5, 2, 0))
+        let ctxUnmatched = EvaluationContext(hasExternalDisplay: false, externalConnected: true, adapterWatts: 30, date: makeDate(5, 12, 0))
+        let m1 = ContextProfileEngine.matchingRule(in: [ruleEmpty, ruleDisplay, ruleNight], context: ctxDesk, calendar: cal)
+        let m2 = ContextProfileEngine.matchingRule(in: [ruleEmpty, ruleDisplay, ruleNight], context: ctxNightEarlyTue, calendar: cal)
+        let m3 = ContextProfileEngine.matchingRule(in: [ruleEmpty, ruleDisplay, ruleNight], context: ctxUnmatched, calendar: cal)
+        check(
+            overnightMon.matches(makeDate(4, 23, 30), calendar: cal)
+                && overnightMon.matches(makeDate(5, 6, 59), calendar: cal)
+                && !overnightMon.matches(makeDate(5, 7, 0), calendar: cal)
+                && !overnightMon.matches(makeDate(5, 23, 30), calendar: cal)
+                && m1?.name == "Desk" && m2?.name == "Night" && m3 == nil,
+            "Item 4: ContextProfileEngine matches priority order, external display, charger watts, and midnight-crossing windows",
+            "\(String(describing: m1?.name)) \(String(describing: m2?.name)) \(String(describing: m3?.name))"
+        )
+
+        // Item 5: One-time target charge (N%) & UnplugDebouncer (15s)
+        var targetEngine = BatteryPolicyEngine(unplugDebounceSeconds: 15)
+        targetEngine.startTopUp(target: 90)
+        let td1 = targetEngine.evaluate(snapshot: makeSnapshot(pct: 82), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now)
+        let tdLim1 = targetEngine.macOSLimit(for: td1, percentage: 82, settings: AppSettings())
+        let td2 = targetEngine.evaluate(snapshot: makeSnapshot(pct: 90, charging: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(10))
+        let tdLim2 = targetEngine.macOSLimit(for: td2, percentage: 90, settings: AppSettings())
+        let tdGlitch = targetEngine.evaluate(snapshot: makeSnapshot(pct: 89, charging: false, ac: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(15))
+        let tdGlitch2 = targetEngine.evaluate(snapshot: makeSnapshot(pct: 89, charging: false, ac: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(25))
+        let tdReplug = targetEngine.evaluate(snapshot: makeSnapshot(pct: 89, charging: false, ac: true), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(26))
+        _ = targetEngine.evaluate(snapshot: makeSnapshot(pct: 89, charging: false, ac: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(30))
+        let tdUnplugged = targetEngine.evaluate(snapshot: makeSnapshot(pct: 88, charging: false, ac: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(45))
+
+        let legacyTopUpJSON = #"{"restoreLimit":80,"reachedFull":false}"#
+        let decodedLegacyTopUp = try? JSONDecoder().decode(TopUpSession.self, from: Data(legacyTopUpJSON.utf8))
+        let native90 = TopUpSession(restoreLimit: 80, targetPercent: 90)
+        let n90Step = native90.next(snapshot: makeSnapshot(pct: 90, charging: false), limit: NativeLimitState(target: 90, isEnforced: true))
+        var awakeStopUnplug = AgentAwakeSettings()
+        awakeStopUnplug.stopsOnBattery = true
+        let briefUnplugBlock = awakeStopUnplug.block(percentage: 80, onBattery: true, overheated: false, unplugConfirmed: false)
+        let lowBatImmediate = awakeStopUnplug.block(percentage: 15, onBattery: true, overheated: false, unplugConfirmed: false)
+        let confirmedUnplugBlock = awakeStopUnplug.block(percentage: 80, onBattery: true, overheated: false, unplugConfirmed: true)
+        check(
+            td1.phase == .topUpCharging && tdLim1 == 90 && td2.phase == .topUpFull && tdLim2 == 90
+                && tdGlitch.topUpActive && tdGlitch2.topUpActive && tdReplug.phase == .topUpFull
+                && !tdUnplugged.topUpActive
+                && decodedLegacyTopUp?.targetPercent == 100
+                && n90Step == .keep(TopUpSession(restoreLimit: 80, targetPercent: 90, reachedFull: true))
+                && AutomationAction(url: URL(string: "macbatteryguard://topup/85")!) == .topUpTarget(85)
+                && AutomationAction(url: URL(string: "macbatteryguard://topup/54")!) == nil
+                && AutomationAction(url: URL(string: "macbatteryguard://topup/101")!) == nil
+                && briefUnplugBlock == nil && lowBatImmediate == .lowBattery(20) && confirmedUnplugBlock == .unplugged,
+            "Item 5: One-time target charge (N%), legacy TopUpSession decode, topup/<pct> URLs, and 15s UnplugDebouncer work",
+            "\(td1.phase) \(td2.phase) \(tdReplug.phase) \(tdUnplugged.topUpActive)"
+        )
+
+        // Item 6: Calibration persistence, pause/resume, DarkWake SleepPowerCoordinator, PowerModeOwnershipTracker
+        let calDir = FileManager.default.temporaryDirectory.appendingPathComponent("mbg-cal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: calDir) }
+        let calStore = CalibrationStateStore(fileURL: calDir.appendingPathComponent("calibration-state.json"))
+        let savedCal = CalibrationPersistedState(stage: .dischargingTo15, startedAt: now, isPaused: false, snapshotMode: .manual, snapshotUpperLimit: 60)
+        try? calStore.save(savedCal)
+        let loadedCal = calStore.load()
+        var calPauseEngine = BatteryPolicyEngine()
+        calPauseEngine.restoreCalibration(stage: loadedCal?.stage ?? .idle, startedAt: now, isPaused: true)
+        let pausedCalDec = calPauseEngine.evaluate(snapshot: makeSnapshot(pct: 64, charging: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now)
+        let pausedCalLimit = calPauseEngine.macOSLimit(for: pausedCalDec, percentage: 64, settings: AppSettings())
+        calPauseEngine.resumeCalibration()
+        let resumedCalDec = calPauseEngine.evaluate(snapshot: makeSnapshot(pct: 64, charging: false), settings: AppSettings(), capabilities: SimulatedMac.caps, now: now.addingTimeInterval(5))
+        calStore.clear()
+        let clearedCal = calStore.load()
+
+        var sleepCoord = SleepPowerCoordinator()
+        sleepCoord.onWillSleep()
+        let holdAsleep = sleepCoord.shouldHoldChargingForSleep(pausesChargingAsleep: true, now: now)
+        sleepCoord.onHasPoweredOn(now: now)
+        let holdDarkWake = sleepCoord.shouldHoldChargingForSleep(pausesChargingAsleep: true, now: now.addingTimeInterval(5))
+        let releaseAfter12s = !sleepCoord.shouldHoldChargingForSleep(pausesChargingAsleep: true, now: now.addingTimeInterval(13))
+        sleepCoord.onHasPoweredOn(now: now)
+        sleepCoord.onUserIPCCommand()
+        let releaseOnIPC = !sleepCoord.shouldHoldChargingForSleep(pausesChargingAsleep: true, now: now.addingTimeInterval(2))
+        let cancelLegacyCal = sleepCoord.shouldCancelIdleSleep(backend: .tahoeCHTE, calibrationStage: .dischargingTo15, isCalibrationPaused: false, keepsAwakeUntilLimit: false, isCharging: false, percentage: 50, upperLimit: 80)
+        let allowPausedCal = !sleepCoord.shouldCancelIdleSleep(backend: .tahoeCHTE, calibrationStage: .dischargingTo15, isCalibrationPaused: true, keepsAwakeUntilLimit: false, isCharging: false, percentage: 50, upperLimit: 80)
+        let allowMacOS27 = !sleepCoord.shouldCancelIdleSleep(backend: .macOSLimit, calibrationStage: .dischargingTo15, isCalibrationPaused: false, keepsAwakeUntilLimit: true, isCharging: true, percentage: 50, upperLimit: 80)
+
+        var tracker = PowerModeOwnershipTracker()
+        tracker.recordChanges([["-b", "lowpowermode", "1"], ["-c", "powermode", "2"]], previous: PowerModeState(battery: 0, adapter: 0))
+        let restoreCmds = tracker.restoreCommands(current: PowerModeState(battery: 1, adapter: 0))
+        check(
+            loadedCal == savedCal && clearedCal == nil
+                && pausedCalDec.phase == .calibrating && pausedCalDec.action == .inhibitCharging && pausedCalLimit == 64
+                && resumedCalDec.calibrationStage == .dischargingTo15 && resumedCalDec.action == .forceDischarge
+                && holdAsleep && holdDarkWake && releaseAfter12s && releaseOnIPC
+                && cancelLegacyCal && allowPausedCal && allowMacOS27
+                && restoreCmds == [["-b", "lowpowermode", "0"]] && !tracker.hasTrackedChanges,
+            "Item 6: Calibration persistence/pause/resume, DarkWake 12s hold + legacy idle-sleep cancel, and PowerModeOwnershipTracker restore work",
+            "\(pausedCalDec.action) \(String(describing: pausedCalLimit)) \(restoreCmds)"
+        )
+
+        // Item 7: HostCPUSample delta + HostCPUSampler + CPUAwakeTrigger
+        let sA = HostCPUSample(user: 100, system: 50, idle: 350, nice: 0)
+        let sB = HostCPUSample(user: 160, system: 90, idle: 400, nice: 0)
+        let usage = HostCPUSample.usagePercent(from: sA, to: sB)
+        let liveTicks = HostCPUSampler().readTicks()
+        var cpuTrig = CPUAwakeTrigger()
+        let t0 = cpuTrig.update(usagePercent: 65, thresholdPercent: 50, sustainSeconds: 30, now: now)
+        let t20 = cpuTrig.update(usagePercent: 70, thresholdPercent: 50, sustainSeconds: 30, now: now.addingTimeInterval(20))
+        let t30 = cpuTrig.update(usagePercent: 55, thresholdPercent: 50, sustainSeconds: 30, now: now.addingTimeInterval(30))
+        let tDrop = cpuTrig.update(usagePercent: 20, thresholdPercent: 50, sustainSeconds: 30, now: now.addingTimeInterval(35))
+        let tOff = cpuTrig.update(usagePercent: 95, thresholdPercent: 0, sustainSeconds: 30, now: now.addingTimeInterval(100))
+        check(
+            usage == 66.7 && HostCPUSample.usagePercent(from: sA, to: sA) == nil && liveTicks != nil
+                && !t0 && !t20 && t30 && !tDrop && !tOff,
+            "Item 7: HostCPUSampler & CPUAwakeTrigger compute CPU% delta and sustain 30s threshold accurately",
+            "\(String(describing: usage)) \(t0) \(t20) \(t30) \(tDrop)"
+        )
+
+        // Item 8: ConflictDetector running additions + 8-tool installed footprints + ContentionScope
+        let extraRunning = ConflictDetector.detectRunningConflicts(in: [
+            "/Applications/OpenDente.app/Contents/MacOS/OpenDente",
+            "/opt/homebrew/bin/bclm",
+            "/Library/PrivilegedHelperTools/com.davidwernhart.Helper"
+        ])
+        let mockHome = URL(fileURLWithPath: "/Users/tester")
+        let mockPaths: Set<String> = [
+            "/Library/LaunchDaemons/com.apphousekitchen.aldente-pro.helper.plist",
+            "/opt/homebrew/bin/batt",
+            "/Users/tester/Library/LaunchAgents/battery.plist",
+            "/opt/homebrew/bin/bclm"
+        ]
+        let fp27 = ConflictDetector.detectInstalledFootprints(
+            home: mockHome,
+            runningConflicts: ["AlDente"],
+            usesMacOS27Limit: true,
+            fileExists: { mockPaths.contains($0) },
+            bundleExists: { _ in false }
+        )
+        let fpLegacy = ConflictDetector.detectInstalledFootprints(
+            home: mockHome,
+            runningConflicts: [],
+            usesMacOS27Limit: false,
+            fileExists: { mockPaths.contains($0) },
+            bundleExists: { _ in false }
+        )
+        let aldenteFP = fp27.first { $0.id == "aldente" }
+        let bclmFP27 = fp27.first { $0.id == "bclm" }
+        let bclmFPLegacy = fpLegacy.first { $0.id == "bclm" }
+        check(
+            extraRunning == ["AlDente", "OpenDente", "bclm"]
+                && ConflictDetector.knownFootprints.count == 8
+                && fp27.count == 4
+                && aldenteFP?.isRunning == true && aldenteFP?.scope == .chargeLimit
+                && bclmFP27?.isRunning == false && bclmFP27?.scope == .ledAndDischargeOnly
+                && bclmFPLegacy?.scope == .chargeLimit
+                && fp27.allSatisfy { !$0.removalCommand.isEmpty },
+            "Item 8: ConflictDetector detects OpenDente/bclm/davidwernhart, 8 installed footprints, and macOS 27 ContentionScope",
+            "\(extraRunning) \(fp27.map(\.id))"
+        )
+
+        // Item 9: DaemonCLICommand.parse, protocolVersion == 4, DaemonStatusPayload backward-compatible decode, sanitize new fields
+        let cliGood = DaemonCLICommand.parse([]) == .success(.serve)
+            && DaemonCLICommand.parse(["status", "--json"]) == .success(.status(json: true))
+            && DaemonCLICommand.parse(["limit", "75", "--json"]) == .success(.limit(75, json: true))
+            && DaemonCLICommand.parse(["auto"]) == .success(.auto(json: false))
+            && DaemonCLICommand.parse(["topup"]) == .success(.topUp(target: 100, json: false))
+            && DaemonCLICommand.parse(["topup", "85", "--json"]) == .success(.topUp(target: 85, json: true))
+            && DaemonCLICommand.parse(["pause"]) == .success(.pause(json: false))
+            && DaemonCLICommand.parse(["discharge", "60"]) == .success(.discharge(60, json: false))
+            && DaemonCLICommand.parse(["resume"]) == .success(.resume(json: false))
+            && DaemonCLICommand.parse(["calibrate"]) == .success(.calibrate(.start, json: false))
+            && DaemonCLICommand.parse(["calibrate", "pause", "--json"]) == .success(.calibrate(.pause, json: true))
+            && DaemonCLICommand.parse(["calibrate", "resume"]) == .success(.calibrate(.resume, json: false))
+            && DaemonCLICommand.parse(["calibrate", "cancel"]) == .success(.calibrate(.cancel, json: false))
+            && DaemonCLICommand.parse(["powermode", "high", "--json"]) == .success(.powerMode(.highPower, json: true))
+            && DaemonCLICommand.parse(["--help"]) == .success(.help)
+        let cliBad: Bool = {
+            let badInputs = [
+                ["limit", "49"], ["limit", "101"], ["limit"],
+                ["topup", "54"], ["discharge", "10"], ["calibrate", "bogus"],
+                ["powermode", "turbo"], ["unknown-cmd"], ["status", "--unknown"]
+            ]
+            return badInputs.allSatisfy {
+                if case .failure = DaemonCLICommand.parse($0) { return true }
+                return false
+            }
+        }()
+        let payload = DaemonStatusPayload(
+            daemonVersion: "0.3.0", isRunningAsRoot: true, snapshot: makeSnapshot(pct: 70),
+            capabilities: SimulatedMac.caps,
+            decision: PolicyDecision(phase: .charging, action: .allowCharging, magSafeLED: .orange, reason: "", calibrationStage: .idle, topUpActive: false, calibrationDue: false),
+            settings: AppSettings(), conflicts: [], lastHardwareError: nil,
+            topUpTarget: 90, isCalibrationPaused: true, chargeHoldDriftWarning: true, settingsRevision: 7,
+            daemonEpoch: "epoch-test-1"
+        )
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        let decodedPayload = (try? enc.encode(payload)).flatMap { try? dec.decode(DaemonStatusPayload.self, from: $0) }
+        var sanitizeNew = AppSettings()
+        sanitizeNew.extra.throttledAppBundleIDs = [" com.a.app ", "COM.A.APP", ""]
+        sanitizeNew.extra.awakeCPUThresholdPercent = 95
+        sanitizeNew.extra.awakeCPUSustainSeconds = 2
+        sanitizeNew.sanitize()
+        check(
+            cliGood && cliBad
+                && HelperConstants.protocolVersion == 4
+                && decodedPayload?.topUpTarget == 90
+                && decodedPayload?.isCalibrationPaused == true
+                && decodedPayload?.chargeHoldDriftWarning == true
+                && decodedPayload?.settingsRevision == 7
+                && decodedPayload?.daemonEpoch == "epoch-test-1"
+                && sanitizeNew.extra.throttledAppBundleIDs == ["com.a.app"]
+                && sanitizeNew.extra.awakeCPUThresholdPercent == 80
+                && sanitizeNew.extra.awakeCPUSustainSeconds == 5,
+            "Item 9: DaemonCLICommand parses/validates all subcommands, protocol v4 payload round-trips, and sanitize clamps v0.3.0 fields",
+            "\(cliGood) \(cliBad) \(String(describing: decodedPayload?.settingsRevision))"
         )
     }
 }

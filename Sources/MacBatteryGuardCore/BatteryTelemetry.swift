@@ -1,6 +1,24 @@
 import Foundation
 import IOKit
 
+public enum ChargeDirection: String, Codable, Sendable, Equatable {
+    case intoTheBattery
+    case outOfTheBattery
+    case idle
+    case unknown
+
+    public static let deadbandW: Double = 1.0
+
+    public static func detect(powerW: Double?, isCharging: Bool) -> ChargeDirection {
+        if let watts = powerW, watts.isFinite {
+            if watts > deadbandW { return .intoTheBattery }
+            if watts < -deadbandW { return .outOfTheBattery }
+            return isCharging ? .intoTheBattery : .idle
+        }
+        return isCharging ? .intoTheBattery : .unknown
+    }
+}
+
 public struct AdapterInfo: Codable, Sendable, Equatable {
     public let name: String
     public let volts: Double
@@ -60,6 +78,8 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
     public let lifetimeMinVoltageV: Double?
     /// Hardware lifetime maximum pack voltage (V), if available.
     public let lifetimeMaxVoltageV: Double?
+    public let smcBatteryPowerW: Double?
+    public let notChargingReason: UInt64?
 
     public init(
         percentage: Int,
@@ -86,7 +106,9 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         systemLoadW: Double? = nil,
         lifetimeMaxTempC: Double? = nil,
         lifetimeMinVoltageV: Double? = nil,
-        lifetimeMaxVoltageV: Double? = nil
+        lifetimeMaxVoltageV: Double? = nil,
+        smcBatteryPowerW: Double? = nil,
+        notChargingReason: UInt64? = nil
     ) {
         self.percentage = percentage
         self.isCharging = isCharging
@@ -113,6 +135,22 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         self.lifetimeMaxTempC = lifetimeMaxTempC
         self.lifetimeMinVoltageV = lifetimeMinVoltageV
         self.lifetimeMaxVoltageV = lifetimeMaxVoltageV
+        self.smcBatteryPowerW = smcBatteryPowerW
+        self.notChargingReason = notChargingReason
+    }
+
+    public var parsedNotChargingReason: NotChargingReason? {
+        notChargingReason.map(NotChargingReason.init(rawValue:))
+    }
+
+    public var chargeDirection: ChargeDirection {
+        let effectivePowerW: Double
+        if let smcW = smcBatteryPowerW, abs(smcW) >= 0.05 {
+            effectivePowerW = smcW
+        } else {
+            effectivePowerW = powerW
+        }
+        return ChargeDirection.detect(powerW: effectivePowerW, isCharging: isCharging)
     }
 
     /// Raw BMS capacity relative to design capacity (helps spot gauge calibration drift).
@@ -254,7 +292,10 @@ public struct BatteryTelemetryReader: Sendable {
             ? smc?.readFloat("PDTR").map { (max(0, $0) * 10).rounded() / 10 }
             : nil
         let adapterPowerW = externalConnected ? (smcAdapterPowerW ?? wattsFromMilliwatts("SystemPowerIn")) : nil
-        let systemLoadW = wattsFromMilliwatts("SystemLoad")
+        let smcSystemPowerW = smc?.readSystemPowerW()
+        let smcBatteryPowerW = smc?.readBatteryPowerW()
+        let notChargingReason = smc?.readNotChargingReason()?.rawValue
+        let systemLoadW = smcSystemPowerW ?? wattsFromMilliwatts("SystemLoad")
         let designCycleCount = (dict["DesignCycleCount9C"] as? Int).flatMap { $0 > 0 ? $0 : nil }
         let lifetime = Self.readPackLifetime(fallbackBatteryData: batteryData)
 
@@ -282,7 +323,9 @@ public struct BatteryTelemetryReader: Sendable {
             systemLoadW: systemLoadW,
             lifetimeMaxTempC: lifetime.maxTempC,
             lifetimeMinVoltageV: lifetime.minVoltageV,
-            lifetimeMaxVoltageV: lifetime.maxVoltageV
+            lifetimeMaxVoltageV: lifetime.maxVoltageV,
+            smcBatteryPowerW: smcBatteryPowerW,
+            notChargingReason: notChargingReason
         )
     }
 

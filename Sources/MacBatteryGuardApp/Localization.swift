@@ -435,6 +435,7 @@ struct L10n: Sendable {
         case .lowBattery: return t("Low Battery", "배터리 부족", "バッテリー残量低下", "电池电量低")
         case .hot: return t("High Battery Temperature", "배터리 고온", "バッテリー高温", "电池温度过高")
         case .thermalPaused: return t("Heat Protection Activated", "발열 보호 작동", "発熱保護が作動", "过热保护已触发")
+        case .chargeLimitDrift: return t("Charge Limit Drift Detected", "충전 제한 이탈 감지", "充電上限の逸脱を検出", "检测到充电上限偏移")
         case .calibrationDue: return t("Calibration Recommended", "배터리 보정 권장", "キャリブレーション推奨", "建议校准电池")
         case .calibrationComplete: return t("Calibration Complete", "배터리 보정 완료", "キャリブレーション完了", "电池校准完成")
         case .slowCharger: return t("Weak Charger Detected", "충전기 출력 부족", "充電器出力不足", "充电器功率不足")
@@ -450,6 +451,7 @@ struct L10n: Sendable {
         case .lowBattery: return t("Notifies on battery when charge drops below your threshold.", "충전기 없이 사용 중 잔량이 설정 기준 이하로 떨어질 때 알립니다.", "バッテリー駆動時に残量が基準以下になると通知します。", "使用电池且电量低于阈值时通知。")
         case .hot: return t("Notifies when battery temperature rises above your threshold.", "배터리 온도가 설정 기준 이상으로 높아질 때 알립니다.", "バッテリー温度が基準以上になった時に通知します。", "电池温度高于设定阈值时通知。")
         case .thermalPaused: return t("Notifies when Heat Protection pauses charging.", "발열 보호가 작동해 충전을 일시 정지했을 때 알립니다.", "発熱保護により充電が一時停止した時に通知します。", "过热保护暂停充电时通知。")
+        case .chargeLimitDrift: return t("Notifies if battery keeps charging past your limit for over 10 minutes.", "충전 제한이 10분 이상 유지되지 않을 때 알립니다.", "充電上限の逸脱が10分以上続いた時に通知します。", "充电上限失效持续超过10分钟时通知。")
         case .calibrationDue: return t("Notifies when the recommended calibration interval has elapsed.", "마지막 보정 이후 권장 주기가 지났을 때 알립니다.", "前回のキャリブレーションから推奨期間が経過した時に通知します。", "距离上次校准达到建议周期时通知。")
         case .calibrationComplete: return t("Notifies when a 4-stage calibration cycle finishes.", "4단계 배터리 보정이 완료되었을 때 알립니다.", "4段階キャリブレーションが完了した時に通知します。", "4阶段电池校准完成时通知。")
         case .slowCharger: return t("Notifies if battery drains while plugged in due to high load.", "충전기 연결 중 소비 전력이 더 커서 배터리가 줄어들 때 알립니다.", "充電中にもかかわらず消費電力が上回り残量が減る時に通知します。", "插电状态下因负载过高导致掉电时通知。")
@@ -496,6 +498,7 @@ struct L10n: Sendable {
         case .setLimit(let p): return t("Set limit to \(p)%", "충전 제한 \(p)%", "充電上限 \(p)%", "设置充电上限 \(p)%")
         case .autoOptimal: return t("Auto-Optimal Mode", "오토 수명 최적화", "自動最適モード", "自动寿命优化")
         case .topUp: return t("Top Up (100%)", "Top Up (100%)", "Top Up (100%)", "Top Up (100%)")
+        case .topUpTarget(let p): return t("One-Time Charge to \(p)%", "1회 \(p)%까지 충전", "1回のみ\(p)%まで充電", "单次充至 \(p)%")
         case .normalCharging: return t("Resume Normal Charging", "평소 충전으로 돌아가기", "通常充電へ戻す", "恢复正常充电")
         case .pauseCharging: return t("Pause Charging", "충전 일시정지", "充電一時停止", "暂停充电")
         case .discharge(let p): return t("Discharge to \(p)%", "\(p)%까지 방전", "\(p)%まで放電", "放电至 \(p)%")
@@ -1022,6 +1025,7 @@ struct L10n: Sendable {
         case .lowBattery: return t("Battery is down to \(percentage)%.", "배터리가 \(percentage)% 남았습니다.", "バッテリー残量が\(percentage)%です。", "电池电量仅剩\(percentage)%。")
         case .hot: return t("Battery temperature is \(tempStr).", "배터리 온도가 \(tempStr)입니다.", "バッテリー温度が\(tempStr)です。", "电池温度达到\(tempStr)。")
         case .thermalPaused: return t("Charging paused because battery reached \(tempStr).", "배터리 온도가 \(tempStr)에 도달해 충전을 일시 정지했습니다.", "バッテリーが\(tempStr)に達したため充電を一時停止しました。", "电池温度达到\(tempStr)，已暂停充电。")
+        case .chargeLimitDrift: return t("Battery is still charging at \(percentage)% despite your \(upperLimit)% limit. Check conflicting tools or Helper status.", "충전 상한(\(upperLimit)%)에도 \(percentage)%에서 충전이 계속되고 있습니다. 충돌 앱이나 Helper 상태를 확인해 주세요.", "上限(\(upperLimit)%)にもかかわらず\(percentage)%で充電が続いています。競合アプリやHelperを確認してください。", "尽管设置了\(upperLimit)%上限，电量仍在\(percentage)%继续充电，请检查冲突应用或Helper状态。")
         case .calibrationDue: return t("\(calDays) days since last calibration. Calibration is recommended.", "마지막 보정 이후 \(calDays)일이 지났습니다. 배터리 보정을 권장합니다.", "前回のキャリブから\(calDays)日経過しました。実行を推奨します。", "距上次校准已过\(calDays)天，建议进行电池校准。")
         case .calibrationComplete: return t("Calibration complete. Returned to \(upperLimit)% limit.", "배터리 보정이 완료되어 \(upperLimit)% 제한으로 돌아왔습니다.", "キャリブレーションが完了し\(upperLimit)%制限に戻りました。", "电池校准完成，已恢复\(upperLimit)%上限。")
         case .slowCharger: return t("Charger connected, but battery is draining under load.", "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 소모되고 있습니다.", "充電中ですが負荷が高くバッテリーが減少しています。", "已连接充电器，但高负载下电池仍在掉电。")
@@ -1033,4 +1037,235 @@ struct L10n: Sendable {
     var errScriptMissing: String { t("Bundled script not found.", "설치 스크립트를 찾을 수 없습니다.", "同梱スクリプトが見つかりません。", "找不到内置安装脚本。") }
     func errAdminPrompt(_ detail: String) -> String { t("Could not open admin prompt: \(detail)", "관리자 인증 창을 열지 못했습니다: \(detail)", "管理者認証ダイアログを開けませんでした: \(detail)", "无法打开管理员授权窗口：\(detail)") }
     func errScriptExit(_ code: Int32) -> String { t("Command exited with code \(code).", "실행이 완료되지 않았습니다 (코드 \(code)).", "コマンドが終了コード\(code)で失敗しました。", "命令执行失败（退出码 \(code)）。") }
+
+    // MARK: - v0.3.0 Additions (Drift, Standby, Target Top Up, Calibration Pause, Throttling, Context Profiles, App/CPU Awake, Conflict Footprints)
+
+    var driftBannerTitle: String {
+        t("Charge Limit Not Holding", "충전 제한 유지 이상 감지", "充電上限が維持されていません", "充电上限未能保持")
+    }
+    func driftBannerNote(_ limit: Int) -> String {
+        t("Re-applying the \(limit)% limit repeatedly failed to stop charging for over 10 minutes. Check conflicting battery tools or reinstall Helper.",
+          "\(limit)% 제한을 반복 재적용했지만 10분 넘게 충전이 멈추지 않았습니다. 충돌 배터리 도구나 Helper 상태를 확인해 주세요.",
+          "\(limit)%制限を再適用しても10分以上充電が止まりません。競合アプリやHelperの状態を確認してください。",
+          "反复重新应用\(limit)%上限后仍已持续充电超过10分钟，请检查冲突电池工具或重新安装Helper。")
+    }
+
+    var phaseStandby0W: String {
+        t("Standby (0W)", "대기 (0W)", "待機 (0W)", "待机 (0W)")
+    }
+    var detailStandbyAboveLimit: String {
+        t("Holding above limit on adapter power (0W battery flow).",
+          "어댑터 전원으로 유지 중이며 배터리는 방전되지 않고 대기(0W) 상태입니다.",
+          "アダプタ電源で駆動しており、バッテリーは放電せず待機(0W)状態です。",
+          "当前由适配器供电，电池保持待机(0W)不放电。")
+    }
+
+    func phaseTopUpChargingTarget(_ target: Int) -> String {
+        target >= 100 ? phaseTopUpCharging : t("Top Up to \(target)%", "1회 \(target)% 충전 중", "\(target)%へ一時充電中", "单次充至 \(target)% 中")
+    }
+    func phaseTopUpFullTarget(_ target: Int) -> String {
+        target >= 100 ? phaseTopUpFull : t("Top Up Ready (\(target)%)", "1회 \(target)% 도달", "\(target)%到達 (Top Up)", "单次充至 \(target)% 完成")
+    }
+    func nativeTopUpTargetNote(_ target: Int, _ restore: Int) -> String {
+        t("Returns to \(restore)% after reaching \(target)% and unplugging, or when quitting the app.",
+          "\(target)% 도달 후 충전기를 빼거나 앱을 종료하면 \(restore)% 제한으로 돌아갑니다.",
+          "\(target)%到達後に電源を外すかアプリ終了で\(restore)%制限に戻ります。",
+          "充至\(target)%并拔掉电源或退出应用后将恢复为\(restore)%上限。")
+    }
+    func topUpToTarget(_ target: Int) -> String {
+        t("Charge once to \(target)%", "1회 \(target)%까지 충전", "1回のみ\(target)%まで充電", "单次充至 \(target)%")
+    }
+    var helpTopUpMenu: String {
+        t("Pick a one-time target charge level (80%, 90%, or 100%). Automatically reverts after unplugging.",
+          "1회성 목표 잔량(80%·90%·100%)까지 충전한 뒤 분리 시 원래 제한으로 자동 복귀합니다.",
+          "1回限りの目標残量（80%・90%・100%）まで充電し、電源切断後に自動で元の上限へ戻ります。",
+          "选择单次目标电量（80%、90%或100%），拔电后自动恢复原充电上限。")
+    }
+    var kindTopUpTarget: String {
+        t("One-Time Target Charge", "1회 목표 잔량 충전", "1回目標残量充電", "单次目标电量充电")
+    }
+
+    var phaseCalibratingPaused: String {
+        t("Calibration Paused", "보정 일시정지", "キャリブ一時停止", "校准已暂停")
+    }
+    var calPausedNote: String {
+        t("Calibration is paused at the current charge. Adapter power is active; click Resume to continue.",
+          "보정이 현재 단계에서 일시정지되었습니다. 어댑터 전원으로 유지 중이며 '재개'를 누르면 이어서 진행합니다.",
+          "キャリブレーションは現在の段階で一時停止中です。「再開」を押すと続行します。",
+          "校准已在当前阶段暂停并保持适配器供电，点击“恢复”即可继续。")
+    }
+    var resumeShort: String { t("Resume", "재개", "再開", "恢复") }
+    var pauseShort: String { t("Pause", "일시정지", "一時停止", "暂停") }
+    var helpCalPauseResume: String {
+        t("Pause or resume calibration without losing the current stage.",
+          "현재 보정 단계를 유지한 채 일시정지하거나 다시 이어갑니다.",
+          "現在のキャリブ段階を保持したまま一時停止・再開します。",
+          "在不丢失当前校准阶段的前提下暂停或恢复校准。")
+    }
+
+    // Background App Throttling
+    var appThrottleTitle: String {
+        t("Background App Throttling (E-Core)", "배터리 백그라운드 앱 스로틀링", "バッテリー駆動時バックグラウンド制限", "电池模式后台应用降频")
+    }
+    var appThrottleToggle: String {
+        t("Throttle registered background apps on battery", "배터리 사용 중 등록 앱 백그라운드 효율 코어 제한", "バッテリー駆動時に登録アプリをEコアへ制限", "使用电池时将已注册后台应用限制至能效核")
+    }
+    var appThrottleNote: String {
+        t("Demotes non-frontmost registered apps (and their helpers) to background priority on battery. Skips apps playing audio or active in the last 5s, and restores automatically on AC or quit.",
+          "배터리 사용 중 전면이 아닌 등록 앱과 하위 프로세스를 백그라운드 우선순위로 낮춥니다. 오디오 재생 중이거나 5초 내 활성 앱은 제외되며, 충전기 연결·전면 복귀·앱 종료 시 자동 복원됩니다.",
+          "バッテリー駆動中、非アクティブな登録アプリと子プロセスをバックグラウンド優先度に下げます。音声再生中や直前5秒以内のアプリは除外され、電源接続や終了時に自動復元されます。",
+          "使用电池时将非前台的已注册应用及其子进程降至后台优先级；跳过正在播放音频或5秒内活跃的应用，插电或退出时自动恢复。")
+    }
+    var addRunningApp: String { t("Add Running App", "실행 중인 앱 추가", "実行中アプリを追加", "添加运行中的应用") }
+    var noEligibleApps: String { t("No eligible running apps", "추가 가능한 실행 앱 없음", "追加可能なアプリなし", "无符合条件的运行中应用") }
+    var throttledAppsEmpty: String {
+        t("No apps registered. Add from here or click the tortoise icon in Energy Impact Apps.",
+          "등록된 앱이 없습니다. 여기서 추가하거나 '전력을 많이 쓰는 앱' 목록의 거북이 아이콘으로 바로 등록할 수 있습니다.",
+          "登録済みアプリはありません。ここから追加するか、高消費電力アプリ一覧のカメアイコンで登録できます。",
+          "尚未注册应用。可在此添加，或在“高耗电应用”列表中点击乌龟图标一键添加。")
+    }
+    var helpThrottleAppBtn: String {
+        t("Toggle background E-Core throttling for this app while on battery.",
+          "배터리 사용 중 이 앱이 백그라운드일 때 효율 코어로 자동 스로틀링합니다.",
+          "バッテリー駆動時にこのアプリをバックグラウンド制限する対象へ切替えます。",
+          "切换此应用在使用电池且位于后台时自动降频。")
+    }
+    var throttledNowBadge: String { t("Throttled", "스로틀 중", "制限中", "已降频") }
+
+    // Context Profiles
+    var contextProfilesTitle: String {
+        t("Auto Profiles", "자동 프로파일", "自動プロファイル", "自动情景配置")
+    }
+    var contextProfilesEmpty: String {
+        t("Automatically adjust charge limit by external display, charger wattage, or time window — and restore your base policy when conditions end.",
+          "외장 모니터 연결, 충전기 출력, 시간대에 따라 충전 제한을 자동 전환하고 조건이 해제되면 원래 정책으로 자동 복귀합니다.",
+          "外部ディスプレイ・充電器出力・時間帯に応じて充電上限を自動切替し、条件解除時に元の設定へ自動復元します。",
+          "根据外接显示器、充电器功率或时间段自动调整充电上限，条件解除后自动恢复原策略。")
+    }
+    var tplDisplay60: String {
+        t("External Display → 60%", "외장 모니터 연결 → 60%", "外部ディスプレイ接続 → 60%", "连接外接显示器 → 60%")
+    }
+    var tplNightWindow80: String {
+        t("Night 23:00–07:00 → 80%", "야간 23:00–07:00 → 80%", "夜間 23:00–07:00 → 80%", "夜间 23:00–07:00 → 80%")
+    }
+    var profileActiveBadge: String { t("Active", "적용 중", "適用中", "生效中") }
+    var profileOverriddenBadge: String { t("Manual Override", "수동 우선", "手動優先", "手动覆盖") }
+    var profileReapply: String { t("Reapply Rule", "규칙 재적용", "ルール再適用", "重新应用规则") }
+    var profileNameLabel: String { t("Profile Name", "프로파일 이름", "プロファイル名", "配置名称") }
+    var profileDisplayLabel: String { t("External Display", "외장 모니터", "外部ディスプレイ", "外接显示器") }
+    var profileDisplayAny: String { t("Any", "무관", "指定なし", "不限") }
+    var profileDisplayConnected: String { t("Connected", "연결됨", "接続中", "已连接") }
+    var profileDisplayBuiltin: String { t("Built-in Only", "내장 화면만", "内蔵のみ", "仅内置屏") }
+    var profileAdapterFilter: String { t("Filter by charger wattage", "충전기 출력(W) 조건 사용", "充電器出力(W)条件を使用", "按充电器功率(W)匹配") }
+    var profileMinWatts: String { t("Min W", "최소 W", "最小 W", "最低 W") }
+    var profileMaxWatts: String { t("Max W", "최대 W", "最大 W", "最高 W") }
+    var profileTimeFilter: String { t("Filter by time window", "시간 구간 조건 사용", "時間帯条件を使用", "按时间段匹配") }
+    var profileStartTime: String { t("From", "시작", "開始", "开始") }
+    var profileEndTime: String { t("To", "종료", "終了", "结束") }
+    var profileSailingToggle: String { t("Custom Sailing lower", "Sailing 하한 지정", "Sailing下限を指定", "指定 Sailing 下限") }
+    var profilePowerModeLabel: String { t("Power Mode", "전원 모드", "電源モード", "电源模式") }
+    var profilePowerModeKeep: String { t("Keep current", "변경 안 함", "変更しない", "保持不变") }
+    var profileNeedCondition: String {
+        t("Select at least one condition (display, charger wattage, or time window).",
+          "외장 모니터·충전기 출력·시간 구간 중 하나 이상의 조건을 선택해 주세요.",
+          "外部ディスプレイ・充電器出力・時間帯のいずれか1つ以上を設定してください。",
+          "请至少选择一个触发条件（显示器、充电器功率或时间段）。")
+    }
+    var profileCondDisplayOn: String { t("Ext Display", "외장 모니터", "外部モニタ", "外接屏") }
+    var profileCondDisplayOff: String { t("Built-in", "내장만", "内蔵のみ", "仅内屏") }
+    var helpMoveRuleUp: String { t("Move higher priority", "우선순위 올리기", "優先度を上げる", "提高优先级") }
+    var helpMoveRuleDown: String { t("Move lower priority", "우선순위 내리기", "優先度を下げる", "降低优先级") }
+
+    // App & CPU Auto-Awake
+    var customAwakeTitle: String {
+        t("App & CPU Auto-Awake", "앱·CPU 자동 절전 방지", "アプリ・CPU自動スリープ防止", "应用与CPU自动防休眠")
+    }
+    var customAwakeNote: String {
+        t("Keeps the Mac awake while any watched app is running or total CPU load stays above your threshold for 30s. Respects the safety cutoff above.",
+          "등록한 앱이 실행 중이거나 전체 CPU 사용률이 30초 이상 임계치를 넘으면 자동으로 절전을 막습니다. 위 과열·저배터리 안전 해제를 동일하게 따릅니다.",
+          "登録アプリの実行中、またはCPU使用率が30秒以上しきい値を超えると自動でスリープを防ぎます。上の安全自動停止に従います。",
+          "当监控应用正在运行或整机CPU占用连续30秒超过阈值时自动防休眠，并遵循上方安全停止规则。")
+    }
+    var watchedAppsLabel: String { t("Watched Apps", "감시 앱", "監視アプリ", "监控应用") }
+    var watchedAppsEmpty: String { t("No apps added", "등록된 앱 없음", "登録アプリなし", "未添加应用") }
+    var cpuThresholdLabel: String { t("CPU Load Trigger", "CPU 부하 기준", "CPU負荷しきい値", "CPU负载触发") }
+    var cpuOff: String { t("Off", "끔", "OFF", "关闭") }
+    func cpuNowLabel(_ pct: Double) -> String {
+        let s = String(format: "%.0f%%", pct)
+        return t("CPU now \(s)", "현재 CPU \(s)", "現在CPU \(s)", "当前CPU \(s)")
+    }
+    var runningBadge: String { t("Running", "실행 중", "実行中", "运行中") }
+    var cpuTriggerActiveBadge: String { t("CPU Trigger Active", "CPU 트리거 활성", "CPUトリガー作動中", "CPU触发已生效") }
+
+    // Conflict Footprints & Removal Guide
+    var residualConflictTitle: String {
+        t("Installed Battery Tool Traces", "설치된 충돌 배터리 도구 흔적 감지", "他のバッテリー制御ツールの残存を検出", "检测到其他电池工具残留")
+    }
+    var residualConflictNote: String {
+        t("Not currently running (charge control stays active), but leftover LaunchDaemons or CLIs can wake later and interfere.",
+          "현재 실행 중은 아니므로 충전 제어는 정상 유지되지만, 남은 LaunchDaemon·CLI가 나중에 깨어나 간섭할 수 있습니다.",
+          "現在は停止中のため充電制御は継続していますが、残存するLaunchDaemonやCLIが後から干渉する可能性があります。",
+          "当前未运行（充电控制正常保持），但残留的后台服务或CLI日后启动可能会产生冲突。")
+    }
+    var scopeChargeLimit: String {
+        t("Charge limit conflict", "충전 제한 충돌", "充電上限が競合", "充电上限冲突")
+    }
+    var scopeLedDischarge: String {
+        t("LED / discharge only", "LED·방전 간섭", "LED・放電のみ干渉", "仅LED/放电干扰")
+    }
+    var removalGuideLabel: String {
+        t("Removal Guide", "제거 방법", "削除ガイド", "卸载指南")
+    }
+    var copyCommand: String {
+        t("Copy Command", "명령 복사", "コマンドをコピー", "复制命令")
+    }
+    func conflictRemovalSteps(_ id: String) -> String {
+        switch id {
+        case "aldente":
+            return t("Quit AlDente, remove its Helper in AlDente settings (or run the Terminal command below), then move AlDente.app to Trash.",
+                     "AlDente를 종료하고 앱 설정에서 Helper를 제거(또는 아래 터미널 명령 실행)한 뒤 AlDente.app을 휴지통으로 옮기세요.",
+                     "AlDenteを終了し設定からHelperを削除（または下記コマンドを実行）してからアプリを削除してください。",
+                     "退出AlDente，在其设置中卸载Helper（或运行下方终端命令），再将应用移至废纸篓。")
+        case "opendente":
+            return t("Quit OpenDente, unload its helper with the command below, then remove OpenDente.app.",
+                     "OpenDente를 종료하고 아래 명령으로 Helper를 언로드·삭제한 뒤 OpenDente.app을 제거하세요.",
+                     "OpenDenteを終了し下記コマンドでHelperを削除後、OpenDente.appを削除してください。",
+                     "退出OpenDente，运行下方命令卸载Helper，再删除OpenDente.app。")
+        case "batfi":
+            return t("Quit BatFi, unload its helper daemon with the command below, then move BatFi.app to Trash.",
+                     "BatFi를 종료하고 아래 명령으로 백그라운드 Helper를 제거한 뒤 BatFi.app을 삭제하세요.",
+                     "BatFiを終了し下記コマンドでHelperを削除後、BatFi.appを削除してください。",
+                     "退出BatFi，运行下方命令移除后台Helper，再将BatFi.app移至废纸篓。")
+        case "batt":
+            return t("Run the uninstall command below to stop and remove the batt daemon.",
+                     "아래 명령으로 batt 데몬을 중지하고 제거하세요.",
+                     "下記コマンドでbattデーモンを停止・アンインストールしてください。",
+                     "运行下方命令停止并卸载batt守护进程。")
+        case "battery-toolkit":
+            return t("Quit Battery Toolkit, remove its daemon with the command below, then delete Battery Toolkit.app.",
+                     "Battery Toolkit을 종료하고 아래 명령으로 데몬을 제거한 뒤 앱을 삭제하세요.",
+                     "Battery Toolkitを終了し下記コマンドでデーモンを削除後、アプリを削除してください。",
+                     "退出Battery Toolkit，运行下方命令移除守护进程，再删除应用。")
+        case "energiza":
+            return t("Quit Energiza, remove its privileged helper with the command below, then remove the app.",
+                     "Energiza를 종료하고 아래 명령으로 Helper를 제거한 뒤 앱을 삭제하세요.",
+                     "Energizaを終了し下記コマンドでHelperを削除後、アプリを削除してください。",
+                     "退出Energiza，运行下方命令卸载Helper，再删除应用。")
+        case "battery-cli":
+            return t("Stop the battery maintain agent and remove its LaunchAgent using the command below.",
+                     "아래 명령으로 battery 유지 에이전트를 중지하고 LaunchAgent를 제거하세요.",
+                     "下記コマンドでbatteryエージェントを停止しLaunchAgentを削除してください。",
+                     "运行下方命令停止battery后台任务并删除LaunchAgent。")
+        case "bclm":
+            return t("Run the command below to unpersist and uninstall bclm.",
+                     "아래 명령으로 bclm 영구 설정을 해제하고 제거하세요.",
+                     "下記コマンドでbclmの永続設定を解除しアンインストールしてください。",
+                     "运行下方命令取消bclm持久化并卸载。")
+        default:
+            return t("Quit the conflicting app and remove its background helper daemon.",
+                     "충돌 앱을 종료하고 백그라운드 Helper 데몬을 제거해 주세요.",
+                     "競合アプリを終了し、バックグラウンドHelperを削除してください。",
+                     "退出冲突应用并移除其后台Helper服务。")
+        }
+    }
 }

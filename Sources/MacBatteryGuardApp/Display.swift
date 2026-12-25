@@ -103,12 +103,15 @@ extension AppViewModel {
             let limit = nativeLimit?.effectiveLimit ?? 100
             switch nativePhase {
             case .onBattery: return l.phaseOnBattery
-            case .charging: return settings.topUp != nil ? l.phaseTopUpCharging : l.phaseChargingTo(limit)
+            case .charging:
+                if let target = settings.topUp?.targetPercent { return l.phaseTopUpChargingTarget(target) }
+                return l.phaseChargingTo(limit)
             case .chargingPastLimit: return l.phaseMacOSCalibrating
             case .full: return l.phaseFull
             case .holding: return l.phaseHolding(limit)
             case .drainingToLimit: return l.phaseDrainingTo(limit)
-            case .waiting: return l.phaseWaiting
+            case .waiting:
+                return snapshot.percentage > limit ? l.phaseStandby0W : l.phaseWaiting
             }
         }
         guard let phase = decision?.phase else {
@@ -120,12 +123,14 @@ extension AppViewModel {
         case .onBattery: return l.phaseOnBattery
         case .charging: return l.phaseChargingTo(policy.upperLimit)
         case .holdingAtLimit:
-            return isDrainingToLimit ? l.phaseDrainingTo(policy.upperLimit) : l.phaseHolding(policy.upperLimit)
+            if isDrainingToLimit { return l.phaseDrainingTo(policy.upperLimit) }
+            if isStandbyAboveLimit { return l.phaseStandby0W }
+            return l.phaseHolding(policy.upperLimit)
         case .sailingResting: return l.phaseSailing(policy.sailingLower, policy.upperLimit)
         case .thermalPaused: return l.phaseThermalPaused
-        case .topUpCharging: return l.phaseTopUpCharging
-        case .topUpFull: return l.phaseTopUpFull
-        case .calibrating: return l.phaseCalibrating
+        case .topUpCharging: return l.phaseTopUpChargingTarget(activeTopUpTarget ?? 100)
+        case .topUpFull: return l.phaseTopUpFullTarget(activeTopUpTarget ?? 100)
+        case .calibrating: return isCalibrationPaused ? l.phaseCalibratingPaused : l.phaseCalibrating
         case .paused: return l.phasePaused
         case .discharging: return l.phaseDischarging
         case .unsupported: return l.phaseUnsupported
@@ -134,19 +139,33 @@ extension AppViewModel {
 
     var isDrainingToLimit: Bool {
         capabilities?.chargeBackend == .macOSLimit && settings.extra.drainsToLimit != false
-            && snapshot.percentage > settings.effectivePolicy.upperLimit + 1
+            && snapshot.percentage > settings.effectivePolicy.upperLimit
+            && snapshot.chargeDirection == .outOfTheBattery
+    }
+
+    var isStandbyAboveLimit: Bool {
+        capabilities?.chargeBackend == .macOSLimit
+            && snapshot.externalConnected
+            && snapshot.percentage > settings.effectivePolicy.upperLimit
+            && (snapshot.chargeDirection == .idle || snapshot.chargeDirection == .unknown)
     }
 
     /// One line that explains a state the badge alone does not.
     var phaseDetail: String? {
         if usesNativeLimit {
-            return nativePhase == .chargingPastLimit ? l.detailNativePastLimit : nil
+            if nativePhase == .chargingPastLimit { return l.detailNativePastLimit }
+            if nativePhase == .waiting, snapshot.percentage > (nativeLimit?.effectiveLimit ?? 100) {
+                return l.detailStandbyAboveLimit
+            }
+            return nil
         }
         if isMacOSCalibrating {
             return l.detailMacOSCalibrating(l.afterMacOSCalTitle(settings.extra.afterMacOSCalibration))
         }
         let policy = settings.effectivePolicy
         switch decision?.phase {
+        case .holdingAtLimit where isStandbyAboveLimit:
+            return l.detailStandbyAboveLimit
         case .thermalPaused:
             return l.detailThermalPaused(
                 formatTemperature(snapshot.temperatureC),
@@ -157,6 +176,7 @@ extension AppViewModel {
         case .discharging: return l.detailDischarging
         case .topUpFull: return l.detailTopUpFull(settings.extra.topUpAutoCancelHours)
         case .calibrating:
+            if isCalibrationPaused { return l.calPausedNote }
             let step = l.calStep(decision?.calibrationStage ?? .dischargingToTarget, upper: policy.upperLimit)
             return snapshot.externalConnected ? step : l.calStepWaiting(step)
         default: return nil
@@ -175,10 +195,11 @@ extension AppViewModel {
         if isMacOSCalibrating { return .orange }
         switch decision?.phase {
         case .holdingAtLimit where isDrainingToLimit: return .blue
+        case .holdingAtLimit where isStandbyAboveLimit: return .secondary
         case .holdingAtLimit, .sailingResting, .topUpFull: return .green
         case .charging, .topUpCharging: return .orange
         case .thermalPaused: return .red
-        case .calibrating: return .purple
+        case .calibrating: return isCalibrationPaused ? .yellow : .purple
         case .onBattery, .discharging: return .blue
         case .paused: return .yellow
         case .unsupported: return .gray
@@ -221,7 +242,8 @@ extension AutomationAction {
         switch self {
         case .pauseCharging, .discharge, .calibrate, .lowPower, .highPower, .powerMode, .sailing:
             return true
-        case .setLimit(let percent): return percent < 80
+        case .setLimit(let percent), .topUpTarget(let percent):
+            return percent < 80
         default: return false
         }
     }

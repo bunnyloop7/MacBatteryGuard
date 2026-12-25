@@ -71,7 +71,7 @@ public struct AgentAwakeSettings: Codable, Sendable, Equatable {
     public var isSafetyAutoStopEnabled: Bool { safetyAutoStop ?? true }
 
     /// Checked before anything keeps the Mac awake, most of all in a closed bag.
-    public func block(percentage: Int, onBattery: Bool, overheated: Bool) -> AwakeBlock? {
+    public func block(percentage: Int, onBattery: Bool, overheated: Bool, unplugConfirmed: Bool = true) -> AwakeBlock? {
         if isSafetyAutoStopEnabled {
             if overheated { return .overheated }
             if onBattery {
@@ -80,7 +80,7 @@ public struct AgentAwakeSettings: Codable, Sendable, Equatable {
                 if limit > 0, percentage > 0, percentage <= limit { return .lowBattery(limit) }
             }
         }
-        return onBattery && stopsOnBattery == true ? .unplugged : nil
+        return onBattery && unplugConfirmed && stopsOnBattery == true ? .unplugged : nil
     }
 }
 
@@ -343,7 +343,30 @@ public struct AppSettings: Codable, Sendable, Equatable {
         ex.lowBatteryAlertLevel = max(5, min(50, ex.lowBatteryAlertLevel))
         ex.hotAlertC = max(33.0, min(50.0, ex.hotAlertC))
         ex.topUpAutoCancelHours = max(0, min(24, ex.topUpAutoCancelHours))
+        ex.throttledAppBundleIDs = Self.dedupeBundleIDs(ex.throttledAppBundleIDs)
+        ex.awakeWatchedAppBundleIDs = Self.dedupeBundleIDs(ex.awakeWatchedAppBundleIDs)
+        ex.awakeCPUThresholdPercent = ex.awakeCPUThresholdPercent <= 0 ? 0 : max(20, min(80, ex.awakeCPUThresholdPercent))
+        ex.awakeCPUSustainSeconds = max(5, min(300, ex.awakeCPUSustainSeconds))
+        ex.contextProfiles = ex.contextProfiles.map { rule in
+            var copy = rule
+            copy.sanitize()
+            return copy
+        }
         extras = ex
+    }
+
+    private static func dedupeBundleIDs(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in raw {
+            let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
     }
 }
 
