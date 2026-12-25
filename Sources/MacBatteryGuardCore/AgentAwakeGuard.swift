@@ -15,11 +15,71 @@ public struct AgentAwakeStatus: Sendable, Equatable {
     }
 }
 
+public enum ContentionScope: String, Codable, Sendable, Equatable {
+    case chargeLimit
+    case ledAndDischargeOnly
+}
+
+public struct ConflictToolFootprint: Sendable, Equatable {
+    public let id: String
+    public let displayName: String
+    public let paths: [String]
+    public let appBundlePaths: [String]
+    public let defaultScope: ContentionScope
+    public let macOS27Scope: ContentionScope
+    public let removalCommand: String
+
+    public init(
+        id: String,
+        displayName: String,
+        paths: [String],
+        appBundlePaths: [String],
+        defaultScope: ContentionScope,
+        macOS27Scope: ContentionScope,
+        removalCommand: String
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.paths = paths
+        self.appBundlePaths = appBundlePaths
+        self.defaultScope = defaultScope
+        self.macOS27Scope = macOS27Scope
+        self.removalCommand = removalCommand
+    }
+}
+
+public struct InstalledConflict: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let detectedPaths: [String]
+    public let scope: ContentionScope
+    public let removalCommand: String
+    public let isRunning: Bool
+
+    public init(
+        id: String,
+        displayName: String,
+        detectedPaths: [String],
+        scope: ContentionScope,
+        removalCommand: String,
+        isRunning: Bool
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.detectedPaths = detectedPaths
+        self.scope = scope
+        self.removalCommand = removalCommand
+        self.isRunning = isRunning
+    }
+}
+
 public enum ConflictDetector {
     private static let knownConflictNames = [
         "AlDente",
+        "OpenDente",
         "BatFi",
         "batt",
+        "bclm",
         "Battery Toolkit",
         "Battery-Toolkit",
         "Energiza",
@@ -30,18 +90,131 @@ public enum ConflictDetector {
     /// Found by their app folder only, because their process names are ordinary words.
     private static let knownConflictApps = ["battery"]
 
+    public static let knownFootprints: [ConflictToolFootprint] = [
+        ConflictToolFootprint(
+            id: "aldente",
+            displayName: "AlDente",
+            paths: [
+                "/Library/LaunchDaemons/com.apphousekitchen.aldente-pro.helper.plist",
+                "/Library/PrivilegedHelperTools/com.apphousekitchen.aldente-pro.helper",
+                "/Library/LaunchDaemons/com.davidwernhart.Helper.plist",
+                "/Library/PrivilegedHelperTools/com.davidwernhart.Helper"
+            ],
+            appBundlePaths: ["/Applications/AlDente.app", "~/Applications/AlDente.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .chargeLimit,
+            removalCommand: "sudo launchctl bootout system/com.apphousekitchen.aldente-pro.helper; sudo launchctl bootout system/com.davidwernhart.Helper; sudo rm -f /Library/LaunchDaemons/com.apphousekitchen.aldente-pro.helper.plist /Library/PrivilegedHelperTools/com.apphousekitchen.aldente-pro.helper /Library/LaunchDaemons/com.davidwernhart.Helper.plist /Library/PrivilegedHelperTools/com.davidwernhart.Helper"
+        ),
+        ConflictToolFootprint(
+            id: "opendente",
+            displayName: "OpenDente",
+            paths: [
+                "/Library/LaunchDaemons/com.opendente.helper.plist",
+                "/Library/PrivilegedHelperTools/com.opendente.helper"
+            ],
+            appBundlePaths: ["/Applications/OpenDente.app", "~/Applications/OpenDente.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .chargeLimit,
+            removalCommand: "sudo launchctl bootout system/com.opendente.helper; sudo rm -f /Library/LaunchDaemons/com.opendente.helper.plist /Library/PrivilegedHelperTools/com.opendente.helper"
+        ),
+        ConflictToolFootprint(
+            id: "batfi",
+            displayName: "BatFi",
+            paths: [
+                "/Library/LaunchDaemons/software.micropixels.BatFi.Helper.plist",
+                "/Library/PrivilegedHelperTools/software.micropixels.BatFi.Helper"
+            ],
+            appBundlePaths: ["/Applications/BatFi.app", "~/Applications/BatFi.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .chargeLimit,
+            removalCommand: "sudo launchctl bootout system/software.micropixels.BatFi.Helper; sudo rm -f /Library/LaunchDaemons/software.micropixels.BatFi.Helper.plist /Library/PrivilegedHelperTools/software.micropixels.BatFi.Helper"
+        ),
+        ConflictToolFootprint(
+            id: "batt",
+            displayName: "batt",
+            paths: [
+                "/Library/LaunchDaemons/cc.chlc.batt.plist",
+                "/opt/homebrew/bin/batt",
+                "/usr/local/bin/batt"
+            ],
+            appBundlePaths: ["/Applications/batt.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .ledAndDischargeOnly,
+            removalCommand: "sudo batt uninstall || (sudo launchctl bootout system/cc.chlc.batt && brew uninstall batt)"
+        ),
+        ConflictToolFootprint(
+            id: "battery-toolkit",
+            displayName: "Battery Toolkit",
+            paths: [
+                "/Library/LaunchDaemons/com.mhaeuser.batterytoolkitd.plist",
+                "/Library/PrivilegedHelperTools/com.mhaeuser.batterytoolkitd"
+            ],
+            appBundlePaths: ["/Applications/Battery Toolkit.app", "~/Applications/Battery Toolkit.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .ledAndDischargeOnly,
+            removalCommand: "sudo launchctl bootout system/com.mhaeuser.batterytoolkitd; sudo rm -f /Library/LaunchDaemons/com.mhaeuser.batterytoolkitd.plist /Library/PrivilegedHelperTools/com.mhaeuser.batterytoolkitd"
+        ),
+        ConflictToolFootprint(
+            id: "energiza",
+            displayName: "Energiza",
+            paths: [
+                "/Library/LaunchDaemons/com.appgineers.energiza.helper.plist",
+                "/Library/PrivilegedHelperTools/com.appgineers.energiza.helper",
+                "/Library/LaunchDaemons/com.appgineers.energiza-pro.helper.plist",
+                "/Library/PrivilegedHelperTools/com.appgineers.energiza-pro.helper"
+            ],
+            appBundlePaths: [
+                "/Applications/Energiza.app",
+                "/Applications/Energiza Pro.app",
+                "~/Applications/Energiza.app",
+                "~/Applications/Energiza Pro.app"
+            ],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .chargeLimit,
+            removalCommand: "sudo launchctl bootout system/com.appgineers.energiza.helper; sudo launchctl bootout system/com.appgineers.energiza-pro.helper; sudo rm -f /Library/LaunchDaemons/com.appgineers.energiza*.plist /Library/PrivilegedHelperTools/com.appgineers.energiza*"
+        ),
+        ConflictToolFootprint(
+            id: "battery-cli",
+            displayName: "battery",
+            paths: [
+                "~/Library/LaunchAgents/battery.plist",
+                "/usr/local/bin/battery",
+                "/opt/homebrew/bin/battery"
+            ],
+            appBundlePaths: ["/Applications/battery.app", "~/Applications/battery.app"],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .ledAndDischargeOnly,
+            removalCommand: "battery maintain stop; launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/battery.plist; rm -f ~/Library/LaunchAgents/battery.plist"
+        ),
+        ConflictToolFootprint(
+            id: "bclm",
+            displayName: "bclm",
+            paths: [
+                "/opt/homebrew/bin/bclm",
+                "/usr/local/bin/bclm"
+            ],
+            appBundlePaths: [],
+            defaultScope: .chargeLimit,
+            macOS27Scope: .ledAndDischargeOnly,
+            removalCommand: "sudo bclm unpersist; brew uninstall bclm"
+        )
+    ]
+
     /// Detects other battery-charge-limiting apps or daemons that could conflict on SMC keys.
     public static func detectRunningConflicts(
         in paths: [String] = ProcessInspector.runningExecutablePaths()
     ) -> [String] {
         let targets = knownConflictNames.map { (name: $0, base: $0.lowercased()[...], app: "\($0.lowercased()).app"[...]) }
         var found = Set<String>()
-        // The programs of macOS itself are most of the list and never one of these.
         for path in paths where !path.hasPrefix("/System/") && !path.hasPrefix("/usr/libexec/") {
             let parts = path.lowercased().split(separator: "/")
             guard let base = parts.last else { continue }
-            if base.hasSuffix("aldente-pro.helper") {
+            if base.hasSuffix("aldente-pro.helper") || base == "com.davidwernhart.helper" {
                 found.insert("AlDente")
+                continue
+            }
+            if base == "com.opendente.helper" {
+                found.insert("OpenDente")
                 continue
             }
             if base.hasPrefix("com.appgineers.energiza") && base.hasSuffix("helper") {
@@ -56,6 +229,47 @@ public enum ConflictDetector {
             }
         }
         return found.sorted()
+    }
+
+    public static func detectInstalledFootprints(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        runningConflicts: [String] = [],
+        usesMacOS27Limit: Bool = false,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        bundleExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> [InstalledConflict] {
+        let runningLower = Set(runningConflicts.map { $0.lowercased() })
+        let homePath = home.path
+        func expand(_ raw: String) -> String {
+            raw.hasPrefix("~/") ? homePath + String(raw.dropFirst()) : raw
+        }
+
+        var results: [InstalledConflict] = []
+        for tool in knownFootprints {
+            var hits: [String] = []
+            for p in tool.paths {
+                let resolved = expand(p)
+                if fileExists(resolved) { hits.append(resolved) }
+            }
+            for b in tool.appBundlePaths {
+                let resolved = expand(b)
+                if bundleExists(resolved) { hits.append(resolved) }
+            }
+            guard !hits.isEmpty else { continue }
+            let nameLower = tool.displayName.lowercased()
+            let isRunning = runningLower.contains(nameLower)
+                || (tool.id == "energiza" && runningLower.contains("energiza pro"))
+                || (tool.id == "battery-toolkit" && runningLower.contains("battery-toolkit"))
+            results.append(InstalledConflict(
+                id: tool.id,
+                displayName: tool.displayName,
+                detectedPaths: hits,
+                scope: usesMacOS27Limit ? tool.macOS27Scope : tool.defaultScope,
+                removalCommand: tool.removalCommand,
+                isRunning: isRunning
+            ))
+        }
+        return results
     }
 }
 

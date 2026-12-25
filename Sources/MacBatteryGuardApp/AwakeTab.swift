@@ -1,3 +1,4 @@
+import AppKit
 import MacBatteryGuardCore
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct AwakeTab: View {
     var body: some View {
         awakeSessionSection
         agentAwakeSection
+        customAwakeSection
         optionsSection
     }
 
@@ -220,6 +222,119 @@ struct AwakeTab: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var customAwakeSection: some View {
+        let l = vm.l
+        let watched = vm.settings.extra.awakeWatchedAppBundleIDs
+        let runningMap: [String: (name: String, path: String?)] = Dictionary(
+            NSWorkspace.shared.runningApplications.compactMap { app in
+                guard let id = app.bundleIdentifier else { return nil }
+                return (id.lowercased(), (app.localizedName ?? id, app.bundleURL?.path))
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let addableApps = AppThrottleController.eligibleRunningApps().filter { app in
+            !watched.contains { $0.caseInsensitiveCompare(app.bundleID) == .orderedSame }
+        }
+        let triggerActive = !vm.activeAwakeWatchedApps.isEmpty || vm.isCPUAwakeActive
+        return Card {
+            HStack {
+                Label(l.customAwakeTitle, systemImage: "cpu")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if triggerActive {
+                    Text(vm.isCPUAwakeActive ? l.cpuTriggerActiveBadge : l.awakeActive)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                } else if let cpu = vm.currentCPUUsagePercent {
+                    Text(l.cpuNowLabel(cpu))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                Text(l.cpuThresholdLabel)
+                    .font(.caption)
+                Spacer()
+                Picker(l.cpuThresholdLabel, selection: vm.binding(\.extra.awakeCPUThresholdPercent)) {
+                    Text(l.cpuOff).tag(0)
+                    Text("30%").tag(30)
+                    Text("50%").tag(50)
+                    Text("70%").tag(70)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 175)
+            }
+
+            Divider()
+
+            HStack {
+                Text(l.watchedAppsLabel)
+                    .font(.caption)
+                Spacer()
+                Menu(l.addRunningApp) {
+                    if addableApps.isEmpty {
+                        Text(l.noEligibleApps)
+                    } else {
+                        ForEach(addableApps, id: \.bundleID) { app in
+                            Button(app.name) {
+                                vm.addAwakeWatchedApp(app.bundleID)
+                            }
+                        }
+                    }
+                }
+                .controlSize(.mini)
+                .fixedSize()
+            }
+
+            if watched.isEmpty {
+                Note(l.watchedAppsEmpty)
+            } else {
+                ForEach(watched, id: \.self) { bundleID in
+                    let runningInfo = runningMap[bundleID.lowercased()]
+                    let appURL = runningInfo?.path.map(URL.init(fileURLWithPath:))
+                        ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                    let displayName = runningInfo?.name
+                        ?? appURL?.deletingPathExtension().lastPathComponent
+                        ?? bundleID
+                    HStack(spacing: 6) {
+                        if let url = appURL {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                .resizable()
+                                .frame(width: 15, height: 15)
+                        }
+                        Text(displayName)
+                            .font(.caption)
+                            .lineLimit(1)
+                        if runningInfo != nil {
+                            Text(l.runningBadge)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
+                        Button {
+                            vm.removeAwakeWatchedApp(bundleID)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            Note(l.customAwakeNote)
+        }
     }
 
     private var optionsSection: some View {

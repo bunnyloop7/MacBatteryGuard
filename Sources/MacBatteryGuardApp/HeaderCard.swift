@@ -162,10 +162,13 @@ struct HeaderCard: View {
 
 struct BannersSection: View {
     @ObservedObject var vm: AppViewModel
+    private let conflictGuideExpandedState = State(initialValue: false)
+    private let residualExpandedState = State(initialValue: false)
 
     var body: some View {
         let l = vm.l
         if !vm.conflicts.isEmpty {
+            let runningDetails = vm.installedConflicts.filter { $0.isRunning }
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.yellow)
@@ -173,16 +176,61 @@ struct BannersSection: View {
                     Text(l.conflictTitle(vm.conflicts.joined(separator: ", ")))
                         .font(.caption.weight(.semibold))
                     Note(l.conflictNote)
-                    Button(l.quitConflictApps) { vm.terminateConflictApps() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .font(.caption)
-                        .help(l.helpQuitConflict)
+                    HStack(spacing: 6) {
+                        Button(l.quitConflictApps) { vm.terminateConflictApps() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .font(.caption)
+                            .help(l.helpQuitConflict)
+                    }
+                    if !runningDetails.isEmpty {
+                        DisclosureGroup(l.removalGuideLabel, isExpanded: conflictGuideExpandedState.projectedValue) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(runningDetails) { item in
+                                    conflictGuideRow(item, l: l)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption2)
+                    }
                 }
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        }
+
+        if !vm.residualConflicts.isEmpty {
+            let names = vm.residualConflicts.map(\.displayName).joined(separator: ", ")
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "info.circle.fill")
+                    .foregroundStyle(.orange)
+                DisclosureGroup(isExpanded: residualExpandedState.projectedValue) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Note(l.residualConflictNote)
+                        ForEach(vm.residualConflicts) { item in
+                            conflictGuideRow(item, l: l)
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Text("\(l.residualConflictTitle): \(names)")
+                        .font(.caption.weight(.semibold))
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+        }
+
+        if vm.chargeHoldDriftWarning {
+            banner(
+                l.driftBannerTitle,
+                icon: "exclamationmark.octagon.fill",
+                .red,
+                l.driftBannerNote(vm.currentLimit)
+            )
         }
 
         if vm.isSlowCharger {
@@ -304,6 +352,38 @@ struct BannersSection: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func conflictGuideRow(_ item: InstalledConflict, l: L10n) -> some View {
+        let scopeText = item.scope == .chargeLimit ? l.scopeChargeLimit : l.scopeLedDischarge
+        let scopeColor: Color = item.scope == .chargeLimit ? .orange : .secondary
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(item.displayName)
+                    .font(.caption2.weight(.semibold))
+                Text(scopeText)
+                    .font(.caption2)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(scopeColor.opacity(0.16), in: Capsule())
+                    .foregroundStyle(scopeColor)
+                Spacer()
+                Button(vm.copiedConflictID == item.id ? l.copied : l.copyCommand) {
+                    vm.copyConflictRemovalCommand(item)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .font(.caption2)
+            }
+            Note(l.conflictRemovalSteps(item.id))
+            Text(item.removalCommand)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .textSelection(.enabled)
+        }
+        .padding(6)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func banner(_ title: String, icon: String, _ color: Color, _ text: String) -> some View {

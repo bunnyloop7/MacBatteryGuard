@@ -37,6 +37,7 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable {
     case lowBattery
     case hot
     case thermalPaused
+    case chargeLimitDrift
     case calibrationDue
     case calibrationComplete
     case slowCharger
@@ -124,6 +125,16 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
     /// Set once the limit chosen before the helper was installed has been carried over to it.
     public var helperAdopted = false
 
+    public var appThrottlingEnabled = false
+    public var throttledAppBundleIDs: [String] = []
+
+    public var contextProfiles: [ContextProfileRule] = []
+    public var basePolicyBackup: BasePolicyBackup?
+
+    public var awakeWatchedAppBundleIDs: [String] = []
+    public var awakeCPUThresholdPercent = 0
+    public var awakeCPUSustainSeconds = 30
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -174,6 +185,14 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
         afterMacOSCalibration = read(.afterMacOSCalibration, base.afterMacOSCalibration)
         calibrationSnoozedUntil = read(.calibrationSnoozedUntil, base.calibrationSnoozedUntil)
         helperAdopted = read(.helperAdopted, base.helperAdopted)
+        appThrottlingEnabled = read(.appThrottlingEnabled, base.appThrottlingEnabled)
+        throttledAppBundleIDs = read(.throttledAppBundleIDs, base.throttledAppBundleIDs)
+        contextProfiles = read(.contextProfiles, base.contextProfiles)
+        basePolicyBackup = read(.basePolicyBackup, base.basePolicyBackup)
+        awakeWatchedAppBundleIDs = read(.awakeWatchedAppBundleIDs, base.awakeWatchedAppBundleIDs)
+        let rawCPU = read(.awakeCPUThresholdPercent, base.awakeCPUThresholdPercent)
+        awakeCPUThresholdPercent = rawCPU <= 0 ? 0 : min(80, max(20, rawCPU))
+        awakeCPUSustainSeconds = min(300, max(5, read(.awakeCPUSustainSeconds, base.awakeCPUSustainSeconds)))
     }
 
     /// Whether Low Power Mode should be on now, or nil when the app leaves it alone.
@@ -247,6 +266,7 @@ public struct AlertTracker: Sendable {
         hotC: Double,
         isSlowCharger: Bool,
         isTopUpFull: Bool = false,
+        chargeHoldDriftWarning: Bool = false,
         calibrationCompletedDate: Date?,
         calibrationSnoozed: Bool
     ) -> [AlertKind] {
@@ -258,6 +278,7 @@ public struct AlertTracker: Sendable {
         if !snapshot.externalConnected, snapshot.percentage <= lowLevel { now.insert(.lowBattery) }
         if snapshot.temperatureC >= (active.contains(.hot) ? hotC - 2 : hotC) { now.insert(.hot) }
         if decision?.phase == .thermalPaused { now.insert(.thermalPaused) }
+        if chargeHoldDriftWarning { now.insert(.chargeLimitDrift) }
         if isTopUpFull || decision?.phase == .topUpFull { now.insert(.topUpComplete) }
         if decision?.calibrationDue == true && !calibrationSnoozed { now.insert(.calibrationDue) }
         if isSlowCharger { now.insert(.slowCharger) }

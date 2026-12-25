@@ -6,6 +6,7 @@ private enum ActionKind: CaseIterable, Hashable {
     case setLimit
     case autoOptimal
     case topUp
+    case topUpTarget
     case normalCharging
     case pauseCharging
     case discharge
@@ -20,6 +21,7 @@ private enum ActionKind: CaseIterable, Hashable {
         case .setLimit: return l.kindSetLimit
         case .autoOptimal: return l.kindAutoOptimal
         case .topUp: return l.kindTopUp
+        case .topUpTarget: return l.kindTopUpTarget
         case .normalCharging: return l.kindNormalCharging
         case .pauseCharging: return l.kindPauseCharging
         case .discharge: return l.kindDischarge
@@ -56,6 +58,7 @@ private enum ActionKind: CaseIterable, Hashable {
         case .setLimit: self = .setLimit
         case .autoOptimal: self = .autoOptimal
         case .topUp: self = .topUp
+        case .topUpTarget: self = .topUpTarget
         case .normalCharging: self = .normalCharging
         case .pauseCharging: self = .pauseCharging
         case .discharge: self = .discharge
@@ -75,6 +78,22 @@ struct AutomationTab: View {
     private let isEditorOpenState = State(initialValue: false)
     private let copiedLinkState = State(initialValue: String?.none)
     private let linksExpandedState = State(initialValue: false)
+    private let profileDraftState = State(initialValue: ContextProfileRule(name: "", requiresExternalDisplay: true, upperLimit: 60, sailingLower: 50))
+    private let profileEditingIDState = State(initialValue: UUID?.none)
+    private let isProfileEditorOpenState = State(initialValue: false)
+
+    private var profileDraft: ContextProfileRule {
+        get { profileDraftState.wrappedValue }
+        nonmutating set { profileDraftState.wrappedValue = newValue }
+    }
+    private var profileEditingID: UUID? {
+        get { profileEditingIDState.wrappedValue }
+        nonmutating set { profileEditingIDState.wrappedValue = newValue }
+    }
+    private var isProfileEditorOpen: Bool {
+        get { isProfileEditorOpenState.wrappedValue }
+        nonmutating set { isProfileEditorOpenState.wrappedValue = newValue }
+    }
 
     private var draft: ScheduleRule {
         get { draftState.wrappedValue }
@@ -97,6 +116,7 @@ struct AutomationTab: View {
         ("limit/80", .setLimit(80)),
         ("auto", .autoOptimal),
         ("topup", .topUp),
+        ("topup/90", .topUpTarget(90)),
         ("normal", .normalCharging),
         ("pause", .pauseCharging),
         ("discharge/60", .discharge(60)),
@@ -111,9 +131,390 @@ struct AutomationTab: View {
     ]
 
     var body: some View {
+        contextProfilesSection
         scheduleSection
         powerModeSection
         shortcutsSection
+    }
+
+    // MARK: - Context Auto Profiles
+
+    private var contextProfilesSection: some View {
+        let l = vm.l
+        let rules = vm.settings.extra.contextProfiles
+        return Card {
+            HStack(spacing: 6) {
+                Text(l.contextProfilesTitle)
+                    .font(.caption.weight(.semibold))
+                if let active = vm.activeContextProfile {
+                    Text(active.name)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                } else if vm.overriddenContextRuleID != nil {
+                    Button(l.profileReapply) { vm.reapplyContextProfile() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .font(.caption2)
+                }
+                Spacer()
+                Menu(l.templatesLabel) {
+                    if vm.helperConnected {
+                        Button(l.tplDisplay60) {
+                            addContextProfileTemplate(ContextProfileRule(
+                                name: l.tplDisplay60,
+                                requiresExternalDisplay: true,
+                                upperLimit: 60,
+                                sailingLower: 50
+                            ))
+                        }
+                    }
+                    Button(l.tplNightWindow80) {
+                        addContextProfileTemplate(ContextProfileRule(
+                            name: l.tplNightWindow80,
+                            timeWindow: TimeWindow(startHour: 23, startMinute: 0, endHour: 7, endMinute: 0, weekdays: Set(1...7)),
+                            upperLimit: 80,
+                            sailingLower: 70
+                        ))
+                    }
+                }
+                .disabled(!vm.canControlCharging)
+                .controlSize(.small)
+                .fixedSize()
+
+                Button(isProfileEditorOpen ? l.cancel : l.add) {
+                    if isProfileEditorOpen {
+                        isProfileEditorOpen = false
+                        profileEditingID = nil
+                    } else {
+                        profileEditingID = nil
+                        let defaultLimit = vm.helperConnected ? 60 : 80
+                        profileDraft = ContextProfileRule(
+                            name: "",
+                            requiresExternalDisplay: true,
+                            upperLimit: defaultLimit,
+                            sailingLower: defaultLimit - 10
+                        )
+                        isProfileEditorOpen = true
+                    }
+                }
+                .disabled(!vm.canControlCharging)
+                .controlSize(.small)
+            }
+
+            if isProfileEditorOpen { contextProfileEditor }
+
+            if rules.isEmpty && !isProfileEditorOpen {
+                Note(l.contextProfilesEmpty)
+            }
+
+            ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
+                contextProfileRow(rule, index: index, total: rules.count)
+            }
+        }
+    }
+
+    private func addContextProfileTemplate(_ rule: ContextProfileRule) {
+        vm.settings.extra.contextProfiles.append(rule)
+        vm.persistAndSyncSettings()
+        vm.evaluateContextProfiles()
+    }
+
+    private var contextProfileEditor: some View {
+        let l = vm.l
+        let minLimit = vm.helperConnected ? 50 : 80
+        let step = vm.helperConnected ? 1.0 : 5.0
+        let displayChoice: Int = {
+            switch profileDraft.requiresExternalDisplay {
+            case nil: return 0
+            case true?: return 1
+            case false?: return 2
+            }
+        }()
+        let hasAdapterFilter = profileDraft.minAdapterWatts != nil || profileDraft.maxAdapterWatts != nil
+        let hasTimeFilter = profileDraft.timeWindow != nil
+        let dayNames = l.dayNames
+        return VStack(alignment: .leading, spacing: 8) {
+            TextField(l.profileNameLabel, text: Binding(
+                get: { profileDraft.name },
+                set: { profileDraft.name = $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+
+            Picker(l.profileDisplayLabel, selection: Binding(
+                get: { displayChoice },
+                set: { choice in
+                    profileDraft.requiresExternalDisplay = choice == 0 ? nil : (choice == 1)
+                }
+            )) {
+                Text(l.profileDisplayAny).tag(0)
+                Text(l.profileDisplayConnected).tag(1)
+                Text(l.profileDisplayBuiltin).tag(2)
+            }
+            .pickerStyle(.segmented)
+
+            Toggle(l.profileAdapterFilter, isOn: Binding(
+                get: { hasAdapterFilter },
+                set: { on in
+                    if on {
+                        profileDraft.minAdapterWatts = 60
+                        profileDraft.maxAdapterWatts = 140
+                    } else {
+                        profileDraft.minAdapterWatts = nil
+                        profileDraft.maxAdapterWatts = nil
+                    }
+                }
+            ))
+            if hasAdapterFilter {
+                HStack(spacing: 8) {
+                    Stepper("\(l.profileMinWatts): \(profileDraft.minAdapterWatts ?? 0)W", value: Binding(
+                        get: { profileDraft.minAdapterWatts ?? 0 },
+                        set: { profileDraft.minAdapterWatts = $0 }
+                    ), in: 0...240, step: 10)
+                    Stepper("\(l.profileMaxWatts): \(profileDraft.maxAdapterWatts ?? 140)W", value: Binding(
+                        get: { profileDraft.maxAdapterWatts ?? 140 },
+                        set: { profileDraft.maxAdapterWatts = $0 }
+                    ), in: 10...240, step: 10)
+                }
+                .font(.caption2.monospacedDigit())
+            }
+
+            Toggle(l.profileTimeFilter, isOn: Binding(
+                get: { hasTimeFilter },
+                set: { on in
+                    profileDraft.timeWindow = on
+                        ? TimeWindow(startHour: 23, startMinute: 0, endHour: 7, endMinute: 0, weekdays: Set(1...7))
+                        : nil
+                }
+            ))
+            if let tw = profileDraft.timeWindow {
+                HStack(spacing: 8) {
+                    DatePicker(l.profileStartTime, selection: Binding(
+                        get: { Calendar.current.date(bySettingHour: tw.startHour, minute: tw.startMinute, second: 0, of: Date()) ?? Date() },
+                        set: {
+                            let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                            profileDraft.timeWindow?.startHour = c.hour ?? 0
+                            profileDraft.timeWindow?.startMinute = c.minute ?? 0
+                        }
+                    ), displayedComponents: .hourAndMinute)
+                    DatePicker(l.profileEndTime, selection: Binding(
+                        get: { Calendar.current.date(bySettingHour: tw.endHour, minute: tw.endMinute, second: 0, of: Date()) ?? Date() },
+                        set: {
+                            let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                            profileDraft.timeWindow?.endHour = c.hour ?? 0
+                            profileDraft.timeWindow?.endMinute = c.minute ?? 0
+                        }
+                    ), displayedComponents: .hourAndMinute)
+                }
+                HStack(spacing: 4) {
+                    ForEach(1...7, id: \.self) { day in
+                        let isOn = tw.weekdays.contains(day)
+                        Button(dayNames[day - 1]) {
+                            if isOn { profileDraft.timeWindow?.weekdays.remove(day) }
+                            else { profileDraft.timeWindow?.weekdays.insert(day) }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isOn ? .green : .secondary)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Text(l.limitValue(profileDraft.upperLimit)).monospacedDigit()
+                Slider(
+                    value: Binding(
+                        get: { Double(max(minLimit, profileDraft.upperLimit)) },
+                        set: { val in
+                            let u = Int(val.rounded())
+                            profileDraft.upperLimit = u
+                            if let lo = profileDraft.sailingLower, lo > u - 2 {
+                                profileDraft.sailingLower = max(40, u - 5)
+                            }
+                        }
+                    ),
+                    in: Double(minLimit)...100, step: step
+                )
+            }
+
+            if vm.helperConnected {
+                Toggle(l.profileSailingToggle, isOn: Binding(
+                    get: { profileDraft.sailingLower != nil },
+                    set: { on in
+                        profileDraft.sailingLower = on ? max(40, profileDraft.upperLimit - 10) : nil
+                    }
+                ))
+                if let lo = profileDraft.sailingLower {
+                    HStack {
+                        Text("\(l.sailingLower): \(lo)%").monospacedDigit()
+                        Slider(
+                            value: Binding(
+                                get: { Double(lo) },
+                                set: { profileDraft.sailingLower = Int($0.rounded()) }
+                            ),
+                            in: 40...Double(max(45, profileDraft.upperLimit - 2)), step: 1
+                        )
+                    }
+                }
+                Picker(l.profilePowerModeLabel, selection: Binding(
+                    get: { profileDraft.powerMode?.rawValue ?? -1 },
+                    set: { profileDraft.powerMode = $0 < 0 ? nil : PowerModeLevel(rawValue: $0) }
+                )) {
+                    Text(l.profilePowerModeKeep).tag(-1)
+                    Text(l.powerModeTitle(.automatic)).tag(PowerModeLevel.automatic.rawValue)
+                    Text(l.powerModeTitle(.lowPower)).tag(PowerModeLevel.lowPower.rawValue)
+                    if vm.powerCapabilities.supportsHighPower {
+                        Text(l.powerModeTitle(.highPower)).tag(PowerModeLevel.highPower.rawValue)
+                    }
+                }
+            }
+
+            if !profileDraft.hasAnyCondition {
+                Note(l.profileNeedCondition)
+            }
+
+            HStack {
+                Spacer()
+                Button(profileEditingID == nil ? l.save : l.updateDone) {
+                    var toSave = profileDraft
+                    toSave.sanitize()
+                    if toSave.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        toSave.name = contextProfileSummary(toSave, l: l)
+                    }
+                    if let id = profileEditingID,
+                       let idx = vm.settings.extra.contextProfiles.firstIndex(where: { $0.id == id }) {
+                        toSave.id = id
+                        vm.settings.extra.contextProfiles[idx] = toSave
+                    } else {
+                        toSave.id = UUID()
+                        vm.settings.extra.contextProfiles.append(toSave)
+                    }
+                    vm.persistAndSyncSettings()
+                    vm.evaluateContextProfiles()
+                    isProfileEditorOpen = false
+                    profileEditingID = nil
+                }
+                .disabled(!profileDraft.hasAnyCondition)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .font(.caption)
+        .controlSize(.small)
+        .padding(8)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func contextProfileRow(_ rule: ContextProfileRule, index: Int, total: Int) -> some View {
+        let l = vm.l
+        let isActive = vm.activeContextProfile?.id == rule.id
+        let isOverridden = vm.overriddenContextRuleID == rule.id
+        return HStack(spacing: 4) {
+            Toggle(isOn: Binding(
+                get: { rule.isOn },
+                set: { on in
+                    guard let idx = vm.settings.extra.contextProfiles.firstIndex(where: { $0.id == rule.id }) else { return }
+                    vm.settings.extra.contextProfiles[idx].isOn = on
+                    vm.persistAndSyncSettings()
+                    vm.evaluateContextProfiles()
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(rule.name)
+                            .font(.caption)
+                            .lineLimit(1)
+                        if isActive {
+                            Text(l.profileActiveBadge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.green)
+                        } else if isOverridden {
+                            Text(l.profileOverriddenBadge)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Note(contextProfileSummary(rule, l: l))
+                }
+            }
+            Spacer(minLength: 2)
+            Button {
+                guard index > 0 else { return }
+                vm.settings.extra.contextProfiles.swapAt(index, index - 1)
+                vm.persistAndSyncSettings()
+                vm.evaluateContextProfiles()
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            .buttonStyle(.borderless)
+            .disabled(index == 0)
+            .help(l.helpMoveRuleUp)
+            Button {
+                guard index + 1 < total else { return }
+                vm.settings.extra.contextProfiles.swapAt(index, index + 1)
+                vm.persistAndSyncSettings()
+                vm.evaluateContextProfiles()
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .disabled(index + 1 >= total)
+            .help(l.helpMoveRuleDown)
+            Button {
+                profileEditingID = rule.id
+                profileDraft = rule
+                isProfileEditorOpen = true
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.borderless)
+            .help(l.helpEditRule)
+            Button {
+                if profileEditingID == rule.id {
+                    profileEditingID = nil
+                    isProfileEditorOpen = false
+                }
+                vm.settings.extra.contextProfiles.removeAll { $0.id == rule.id }
+                vm.persistAndSyncSettings()
+                vm.evaluateContextProfiles()
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help(l.helpDeleteRule)
+        }
+    }
+
+    private func contextProfileSummary(_ rule: ContextProfileRule, l: L10n) -> String {
+        var conds: [String] = []
+        if let req = rule.requiresExternalDisplay {
+            conds.append(req ? l.profileCondDisplayOn : l.profileCondDisplayOff)
+        }
+        if let minW = rule.minAdapterWatts, let maxW = rule.maxAdapterWatts {
+            conds.append("\(minW)–\(maxW)W")
+        } else if let minW = rule.minAdapterWatts {
+            conds.append("≥\(minW)W")
+        } else if let maxW = rule.maxAdapterWatts {
+            conds.append("≤\(maxW)W")
+        }
+        if let tw = rule.timeWindow {
+            conds.append(String(format: "%02d:%02d–%02d:%02d", tw.startHour, tw.startMinute, tw.endHour, tw.endMinute))
+        }
+        var targets: [String] = ["\(rule.upperLimit)%"]
+        if let lo = rule.sailingLower { targets.append("Sailing \(lo)%") }
+        if let pm = rule.powerMode { targets.append(l.powerModeTitle(pm)) }
+        return "\(conds.joined(separator: " · ")) → \(targets.joined(separator: ", "))"
     }
 
     // MARK: - Schedule
@@ -264,6 +665,19 @@ struct AutomationTab: View {
                     in: Double(minLimit)...100, step: step
                 )
             }
+        case .topUpTarget(let percent):
+            let minTarget = vm.helperConnected ? 55 : 80
+            let step = vm.helperConnected ? 1.0 : 5.0
+            HStack {
+                Text(l.targetValue(percent)).monospacedDigit()
+                Slider(
+                    value: Binding(
+                        get: { Double(max(minTarget, percent)) },
+                        set: { draft.action = .topUpTarget(Int($0)) }
+                    ),
+                    in: Double(minTarget)...100, step: step
+                )
+            }
         case .discharge(let percent):
             let minTarget = vm.capabilities?.holdFloor ?? 20
             HStack {
@@ -316,6 +730,7 @@ struct AutomationTab: View {
         case .setLimit: return .setLimit(80)
         case .autoOptimal: return .autoOptimal
         case .topUp: return .topUp
+        case .topUpTarget: return .topUpTarget(90)
         case .normalCharging: return .normalCharging
         case .pauseCharging: return .pauseCharging
         case .discharge: return .discharge(60)

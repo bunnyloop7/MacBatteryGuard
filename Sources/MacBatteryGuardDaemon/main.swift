@@ -2,16 +2,87 @@ import Darwin
 import Foundation
 import MacBatteryGuardCore
 
-// MARK: - Command Line
-
-let args = Array(CommandLine.arguments.dropFirst())
-let subcommand = args.first ?? "serve"
-
-if subcommand == "selftest" {
-    exit(SelfTestRunner.runAll())
+private func printJSON<T: Encodable>(_ value: T) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .iso8601
+    if let data = try? encoder.encode(value), let str = String(data: data, encoding: .utf8) {
+        print(str)
+    }
 }
 
-if subcommand == "probe" {
+private func printHumanStatus(_ response: HelperResponse) {
+    guard let status = response.status else {
+        print(response.message ?? (response.ok ? "ok" : "error"))
+        return
+    }
+    let snap = status.snapshot
+    let limitText = status.topUpTarget.map { "\($0)% (Top Up)" } ?? "\(status.settings.effectivePolicy.upperLimit)%"
+    let powerModeStr = status.powerMode.map {
+        let level = $0.activeLevel(externalConnected: snap.externalConnected)
+        switch level {
+        case .automatic: return "auto"
+        case .lowPower: return "low"
+        case .highPower: return "high"
+        }
+    } ?? "unknown"
+    print("Charge          : \(snap.percentage)% (AC=\(snap.externalConnected), charging=\(snap.isCharging), direction=\(snap.chargeDirection.rawValue))")
+    print("Phase           : \(status.decision.phase.rawValue) (\(status.decision.reason))")
+    print("Limit / Mode    : \(limitText) [\(status.settings.mode.rawValue), rev=\(status.settingsRevision)]")
+    print("Backend         : \(status.capabilities.chargeBackend.rawValue) (adapter=\(status.capabilities.adapterBackend.rawValue))")
+    print("Power Mode      : \(powerModeStr)")
+    if status.decision.calibrationStage != .idle {
+        print("Calibration     : \(status.decision.calibrationStage.rawValue)\(status.isCalibrationPaused ? " (paused)" : "")")
+    }
+    if status.chargeHoldDriftWarning {
+        print("Warning         : Charge limit drift persisted >10m")
+    }
+    if !status.conflicts.isEmpty {
+        print("Conflicts       : \(status.conflicts.joined(separator: ", "))")
+    }
+    if let err = status.lastHardwareError {
+        print("Hardware Error  : \(err)")
+    }
+}
+
+private func runIPCCommand(_ helperCommand: HelperCommand, json: Bool) -> Never {
+    let client = HelperIPCClient()
+    do {
+        let resp = try client.send(helperCommand)
+        if json {
+            printJSON(resp)
+        } else if resp.ok {
+            printHumanStatus(resp)
+        } else {
+            fputs("Error: \(resp.message ?? "Command rejected by daemon.")\n", stderr)
+        }
+        exit(resp.ok ? 0 : 1)
+    } catch {
+        if json {
+            printJSON(HelperResponse(ok: false, message: error.localizedDescription))
+        } else {
+            fputs("Daemon not running: \(error.localizedDescription)\n", stderr)
+        }
+        exit(1)
+    }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+let parsed = DaemonCLICommand.parse(args)
+
+switch parsed {
+case .failure(let error):
+    fputs("\(error.localizedDescription)\n\n\(DaemonCLICommand.usageText)\n", stderr)
+    exit(64)
+
+case .success(.help):
+    print(DaemonCLICommand.usageText)
+    exit(0)
+
+case .success(.selftest):
+    exit(SelfTestRunner.runAll())
+
+case .success(.probe):
     let smc = SMCClient()
     let telemetry = BatteryTelemetryReader(smc: smc)
     do {
@@ -19,6 +90,7 @@ if subcommand == "probe" {
         let snap = try telemetry.readSnapshot()
         let fwLimit = smc.readFirmwareChargeLimit()
         let conflicts = ConflictDetector.detectRunningConflicts()
+        let enforced = PowerdChargePolicy.enforcedLimit()
 
         print("=== MacBatteryGuard Hardware Probe (Read-Only) ===")
         print("SMC Struct Size : \(MemoryLayout<SMCKeyData>.size) bytes (expected: 80)")
@@ -34,6 +106,12 @@ if subcommand == "probe" {
             print("macOS Limit     : \(state.effectiveLimit)% (enforced=\(state.isEnforced), options=\(native.availableLimits()))")
         } else {
             print("macOS Limit     : not available")
+        }
+        if let enforced {
+            print("powerd Policy   : soclimit=\(enforced)%")
+        }
+        if let reason = snap.parsedNotChargingReason {
+            print(String(format: "CHNC Reason     : 0x%016llx (holdsChargeBack=%@)", reason.rawValue, reason.holdsChargeBack ? "true" : "false"))
         }
         print("Probed SMC Keys (\(caps.probedKeys.count)):")
         for key in caps.probedKeys {
@@ -56,9 +134,15 @@ if subcommand == "probe" {
             }
         }
         print("--- Battery Telemetry ---")
-        print("Charge          : \(snap.percentage)% (charging=\(snap.isCharging), AC=\(snap.externalConnected), adapter=\(snap.adapterWatts)W)")
+        print("Charge          : \(snap.percentage)% (charging=\(snap.isCharging), AC=\(snap.externalConnected), adapter=\(snap.adapterWatts)W, dir=\(snap.chargeDirection.rawValue))")
         print(String(format: "Temperature     : %.1f °C", snap.temperatureC))
         print(String(format: "Voltage / Power : %.2f V / %.1f W (%.2f A)", snap.voltageV, snap.powerW, snap.amperageA))
+        if let sysW = snap.systemLoadW {
+            print(String(format: "System Load     : %.1f W", sysW))
+        }
+        if let batW = snap.smcBatteryPowerW {
+            print(String(format: "SMC Batt Power  : %.1f W", batW))
+        }
         print(String(format: "Health / Cycles : %.1f%% (%d cycles, %d/%d mAh)", snap.healthPercent, snap.cycleCount, snap.maxCapacityMAh, snap.designCapacityMAh))
         print("Conflicts       : \(conflicts.isEmpty ? "none" : conflicts.joined(separator: ", "))")
         exit(0)
@@ -66,28 +150,8 @@ if subcommand == "probe" {
         fputs("Probe failed: \(error.localizedDescription)\n", stderr)
         exit(1)
     }
-}
 
-if subcommand == "status" {
-    let client = HelperIPCClient()
-    do {
-        let resp = try client.send(.status)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(resp)
-        if let str = String(data: data, encoding: .utf8) {
-            print(str)
-        }
-        exit(0)
-    } catch {
-        fputs("Daemon not running: \(error.localizedDescription)\n", stderr)
-        exit(1)
-    }
-}
-
-/// Tries a limit below 80% for a few seconds and puts the old one back, before anything relies on it.
-if subcommand == "test-low-limit" {
+case .success(.testLowLimit):
     let limit = RootChargeLimit()
     guard geteuid() == 0, limit.isSupported, let before = try? limit.read() else {
         fputs("Needs sudo and macOS 27 or later.\n", stderr)
@@ -100,7 +164,7 @@ if subcommand == "test-low-limit" {
         }
         return nil
     }
-    signal(SIGINT, SIG_IGN) // Always reaches the restore below.
+    signal(SIGINT, SIG_IGN)
     print("before   : \(before.effectiveLimit)%")
     var worked = false
     do {
@@ -115,17 +179,56 @@ if subcommand == "test-low-limit" {
     try? limit.write(old)
     print("restored : \(wait(for: old) != nil ? "\(old)%" : "FAILED, now \((try? limit.read())?.effectiveLimit ?? -1)%")")
     exit(worked ? 0 : 2)
-}
 
-/// Used by the uninstaller: leaves a state that System Settings can show and change.
-if subcommand == "release" {
+case .success(.release):
     DaemonController().release()
     exit(0)
-}
 
-guard subcommand == "serve" else {
-    fputs("usage: macbatteryguardd [serve | status | probe | selftest | test-low-limit | release]\n", stderr)
-    exit(64)
-}
+case .success(.status(let json)):
+    runIPCCommand(.status, json: json)
 
-runHelperServer()
+case .success(.limit(let percent, let json)):
+    runIPCCommand(.setLimit(percent), json: json)
+
+case .success(.auto(let json)):
+    runIPCCommand(.setAutoOptimal, json: json)
+
+case .success(.topUp(let target, let json)):
+    runIPCCommand(target == 100 ? .startTopUp : .startTopUpTarget(target), json: json)
+
+case .success(.pause(let json)):
+    let client = HelperIPCClient()
+    do {
+        let current = try client.send(.status)
+        guard current.ok, let pct = current.status?.snapshot.percentage else {
+            let msg = current.message ?? "Could not read current battery percentage."
+            if json { printJSON(HelperResponse(ok: false, message: msg)) } else { fputs("Error: \(msg)\n", stderr) }
+            exit(1)
+        }
+        runIPCCommand(.hold(pct), json: json)
+    } catch {
+        if json { printJSON(HelperResponse(ok: false, message: error.localizedDescription)) }
+        else { fputs("Daemon not running: \(error.localizedDescription)\n", stderr) }
+        exit(1)
+    }
+
+case .success(.discharge(let target, let json)):
+    runIPCCommand(.hold(target), json: json)
+
+case .success(.resume(let json)):
+    runIPCCommand(.resumeCharging, json: json)
+
+case .success(.calibrate(let action, let json)):
+    switch action {
+    case .start: runIPCCommand(.startCalibration, json: json)
+    case .pause: runIPCCommand(.pauseCalibration, json: json)
+    case .resume: runIPCCommand(.resumeCalibration, json: json)
+    case .cancel: runIPCCommand(.cancelCalibration, json: json)
+    }
+
+case .success(.powerMode(let level, let json)):
+    runIPCCommand(.setPowerMode(level), json: json)
+
+case .success(.serve):
+    runHelperServer()
+}

@@ -136,3 +136,72 @@ public struct PowerModeState: Codable, Sendable, Equatable {
         return process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }
+
+public struct PowerModeOwnershipTracker: Sendable, Equatable {
+    public private(set) var previousBattery: Int?
+    public private(set) var writtenBattery: Int?
+    public private(set) var previousAdapter: Int?
+    public private(set) var writtenAdapter: Int?
+
+    public init() {}
+
+    public var hasTrackedChanges: Bool {
+        writtenBattery != nil || writtenAdapter != nil
+    }
+
+    public mutating func recordChanges(_ changes: [[String]], previous: PowerModeState) {
+        for args in changes where args.count == 3 {
+            guard let value = Int(args[2]) else { continue }
+            if args[0] == "-b" {
+                if previousBattery == nil { previousBattery = previous.battery }
+                writtenBattery = value
+            } else if args[0] == "-c" {
+                if previousAdapter == nil { previousAdapter = previous.adapter }
+                writtenAdapter = value
+            }
+        }
+    }
+
+    public mutating func clearAll() {
+        previousBattery = nil
+        writtenBattery = nil
+        previousAdapter = nil
+        writtenAdapter = nil
+    }
+
+    public mutating func restoreCommands(
+        current: PowerModeState,
+        restoreBattery: Bool = true,
+        restoreAdapter: Bool = true
+    ) -> [[String]] {
+        var commands: [[String]] = []
+        if restoreBattery, let prev = previousBattery, let written = writtenBattery {
+            if current.battery == written && prev != written {
+                commands.append(Self.pmsetCommand(flag: "-b", value: prev, written: written))
+            }
+            previousBattery = nil
+            writtenBattery = nil
+        }
+        if restoreAdapter, let prev = previousAdapter, let written = writtenAdapter {
+            if current.adapter == written && prev != written {
+                commands.append(Self.pmsetCommand(flag: "-c", value: prev, written: written))
+            }
+            previousAdapter = nil
+            writtenAdapter = nil
+        }
+        return commands
+    }
+
+    private static func pmsetCommand(flag: String, value: Int, written: Int) -> [String] {
+        switch value {
+        case PowerModeLevel.lowPower.rawValue:
+            return [flag, "lowpowermode", "1"]
+        case PowerModeLevel.highPower.rawValue:
+            return [flag, "powermode", "2"]
+        default:
+            return written == PowerModeLevel.highPower.rawValue
+                ? [flag, "powermode", "0"]
+                : [flag, "lowpowermode", "0"]
+        }
+    }
+}

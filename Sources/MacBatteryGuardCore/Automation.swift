@@ -5,6 +5,7 @@ public enum AutomationAction: Codable, Sendable, Hashable {
     case setLimit(Int)
     case autoOptimal
     case topUp
+    case topUpTarget(Int)
     case normalCharging
     case pauseCharging
     case discharge(Int)
@@ -18,6 +19,7 @@ public enum AutomationAction: Codable, Sendable, Hashable {
     case allowSleep
 
     public static let limitRange = 50...100
+    public static let topUpTargetRange = 55...100
     public static let dischargeRange = 20...95
 
     /// Reads `macbatteryguard://limit/85` and the like. Anything unknown or out of range is refused.
@@ -41,6 +43,9 @@ public enum AutomationAction: Codable, Sendable, Hashable {
             guard let number, AwakeSession.hourRange.contains(number) else { return nil }
             self = .keepAwake(hours: number)
         case ("topup", nil): self = .topUp
+        case ("topup", _):
+            guard let number, Self.topUpTargetRange.contains(number) else { return nil }
+            self = .topUpTarget(number)
         case ("pause", nil): self = .pauseCharging
         case ("normal", nil): self = .normalCharging
         case ("calibrate", nil): self = .calibrate

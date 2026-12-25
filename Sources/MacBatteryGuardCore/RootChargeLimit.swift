@@ -50,46 +50,77 @@ public struct ChargeLimitKeeper: Sendable {
     /// Set when macOS ignored a non-5% limit above 80%. Tried again after an hour.
     private var refusedFineAt: Date?
 
-    private static let settleTime: TimeInterval = 4
+    public static let defaultSettleTime: TimeInterval = 15
     private static let maxMisses = 3
 
-    public init() {}
+    public let settleTime: TimeInterval
+
+    public init(settleTime: TimeInterval = defaultSettleTime) {
+        self.settleTime = max(0, settleTime)
+    }
 
     public var acceptsLowLimits: Bool { refusedLowAt == nil }
     /// True while something else keeps replacing the limit.
     public var isContested: Bool { misses >= Self.maxMisses }
 
+    public mutating func resetPendingWrite() {
+        lastWrite = nil
+    }
+
     /// Returns the limit to write now, or nil when there is nothing to do.
-    public mutating func next(desired: Int, current: NativeLimitState, now: Date = Date()) -> Int? {
+    public mutating func next(
+        desired: Int,
+        current: NativeLimitState,
+        externalConnected: Bool = true,
+        enforcedLimit: Int? = nil,
+        now: Date = Date()
+    ) -> Int? {
         if let refused = refusedLowAt, now.timeIntervalSince(refused) > 3600 { refusedLowAt = nil }
         if let refused = refusedFineAt, now.timeIntervalSince(refused) > 3600 { refusedFineAt = nil }
         var target = refusedLowAt == nil ? desired : max(NativeChargeLimitClient.supportedRange.lowerBound, desired)
         if refusedFineAt != nil, target > NativeChargeLimitClient.supportedRange.lowerBound, target < 100, target % 5 != 0 {
             target = max(NativeChargeLimitClient.supportedRange.lowerBound, (target / 5) * 5)
         }
-        if current.effectiveLimit == target {
+
+        let observedMatches = current.effectiveLimit == target
+        let matches: Bool
+        if externalConnected, let enforcedLimit {
+            matches = observedMatches && (target >= 100 ? enforcedLimit >= 100 : enforcedLimit == target)
+        } else {
+            matches = observedMatches
+        }
+
+        if matches {
             misses = 0
             lastWrite = nil
             return nil
         }
         if let write = lastWrite, write.percent == target {
             let waited = now.timeIntervalSince(write.date)
-            if waited < Self.settleTime { return nil }
+            if waited < settleTime { return nil }
+            if !externalConnected {
+                lastWrite = (target, now)
+                return nil
+            }
             misses += 1
             if misses >= Self.maxMisses {
                 if target < NativeChargeLimitClient.supportedRange.lowerBound {
                     refusedLowAt = now
                     misses = 0
                     target = NativeChargeLimitClient.supportedRange.lowerBound
-                    if current.effectiveLimit == target { return nil }
+                    if current.effectiveLimit == target
+                        && (enforcedLimit == nil || enforcedLimit == target) {
+                        return nil
+                    }
                 } else if target < 100 && target % 5 != 0 {
-                    // macOS refused a non-5% limit above 80%; remember and snap down to the nearest safe 5% step.
                     refusedFineAt = now
                     misses = 0
                     target = max(NativeChargeLimitClient.supportedRange.lowerBound, (target / 5) * 5)
-                    if current.effectiveLimit == target { return nil }
+                    if current.effectiveLimit == target
+                        && (enforcedLimit == nil || enforcedLimit == target) {
+                        return nil
+                    }
                 } else if waited < 60 {
-                    // Not a fight worth having more than once a minute.
                     misses = Self.maxMisses
                     return nil
                 }

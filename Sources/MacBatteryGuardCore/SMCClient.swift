@@ -36,6 +36,34 @@ public enum MagSafeLEDState: UInt8, Codable, Sendable {
     case orange = 0x04
 }
 
+public struct NotChargingReason: OptionSet, Codable, Sendable, Hashable {
+    public let rawValue: UInt64
+
+    public init(rawValue: UInt64) {
+        self.rawValue = rawValue
+    }
+
+    public static let batteryFull = NotChargingReason(rawValue: 1 << 0)
+    public static let noCharger = NotChargingReason(rawValue: 1 << 7)
+    public static let inhibitedCH0C = NotChargingReason(rawValue: 1 << 14)
+    public static let inhibitedCH0BOrCH0K = NotChargingReason(rawValue: 1 << 15)
+    public static let systemChargeLimit = NotChargingReason(rawValue: 1 << 24)
+    public static let adapterDisabledCH0I = NotChargingReason(rawValue: 1 << 54)
+    public static let adapterDisabledCH0J = NotChargingReason(rawValue: 1 << 55)
+
+    private static let holdMask: NotChargingReason = [
+        .inhibitedCH0C,
+        .inhibitedCH0BOrCH0K,
+        .systemChargeLimit,
+        .adapterDisabledCH0I,
+        .adapterDisabledCH0J
+    ]
+
+    public var holdsChargeBack: Bool {
+        !intersection(Self.holdMask).isEmpty
+    }
+}
+
 public struct SMCKeyInfoSnapshot: Codable, Sendable, Equatable {
     public let key: String
     public let dataSize: UInt32
@@ -138,6 +166,7 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
         "bfF0", "bfD0", "bfE0",
         "CHTE", "CH0B", "CH0C",
         "CHIE", "CH0I", "CH0J",
+        "CHNC", "PSTR", "SBAP",
         "ACLC", "AC-W", "BUIC",
         "B0AC", "B0AV", "PPBR",
         "TB0T", "TB1T", "TB2T"
@@ -389,6 +418,10 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
     }
 
     public func setFirmwareChargeLimit(lower: Int, upper: Int) throws {
+        try setFirmwareChargeLimit(lower: lower, upper: upper, force: false)
+    }
+
+    public func setFirmwareChargeLimit(lower: Int, upper: Int, force: Bool) throws {
         let caps = try capabilities()
         guard caps.chargeBackend == .firmwareHysteresis else {
             throw SMCError.unsupportedCapability("Firmware hysteresis keys (bfF0/bfD0/bfE0) not available.")
@@ -396,7 +429,7 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
         let clampedUpper = max(50, min(100, upper))
         let clampedLower = max(40, min(clampedUpper - 1, lower))
 
-        if let current = readFirmwareChargeLimit(),
+        if !force, let current = readFirmwareChargeLimit(),
            current.active && current.lower == clampedLower && current.upper == clampedUpper {
             return
         }
@@ -488,6 +521,38 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
               Self.decodeFourCC(info.dataType).trimmingCharacters(in: .whitespaces) == "flt" else { return nil }
         let value = Double(Float(bitPattern: Self.decodeUInt32LE(bytes)))
         return value.isFinite ? value : nil
+    }
+
+    public func readSystemPowerW() -> Double? {
+        guard let value = readFloat("PSTR"), value >= 0.0, value <= 500.0 else { return nil }
+        return (value * 10.0).rounded() / 10.0
+    }
+
+    public static func normalizeBatteryPowerW(rawSBAP value: Double) -> Double? {
+        guard value.isFinite, abs(value) <= 500.0 else { return nil }
+        let normalized = -value
+        let rounded = (normalized * 10.0).rounded() / 10.0
+        return abs(rounded) < 0.05 ? 0.0 : rounded
+    }
+
+    public func readBatteryPowerW() -> Double? {
+        guard let value = readFloat("SBAP") else { return nil }
+        return Self.normalizeBatteryPowerW(rawSBAP: value)
+    }
+
+    public func readNotChargingReason() -> NotChargingReason? {
+        guard let (_, bytes) = try? readBytes("CHNC"),
+              let raw = Self.decodeUInt64LE(bytes) else { return nil }
+        return NotChargingReason(rawValue: raw)
+    }
+
+    public static func decodeUInt64LE(_ bytes: [UInt8]) -> UInt64? {
+        guard bytes.count == 8 else { return nil }
+        var result: UInt64 = 0
+        for (index, byte) in bytes.enumerated() {
+            result |= UInt64(byte) << UInt64(index * 8)
+        }
+        return result
     }
 
     /// Live battery current, positive while charging. IORegistry refreshes its copy only about once a minute.
