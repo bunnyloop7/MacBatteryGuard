@@ -90,7 +90,7 @@ sudo bash scripts/uninstall-helper.sh
 
 On macOS 26 and earlier without the Helper, battery monitoring and sleep prevention remain active while charge-limit controls stay disabled until the Helper is installed. Intel Macs are not supported.
 
-> **Hardware verification scope (macOS 27.4, Apple Silicon):** Verified live on hardware: `80–85%` limits, Helper-assisted plugged-in `80%→75%` and `62%→60%` discharge & hold, pause, Sailing idle/refill, Heat Guard, Low Power Mode rules, MagSafe LED values, and coding-agent `caffeinate` auto-awake. Full `100%→15%→100%` calibration cycles, Top Up auto-cancel, post-macOS-calibration actions, High Power Mode switching, global hotkeys, clamshell discharge, sleep-charging pause, and macOS 26 or earlier SMC direct backends (`CHTE`/`CH0B`) were verified via release build and the 59-case self-test suite.
+> **Hardware verification scope (macOS 27.4, Apple Silicon):** Verified live on hardware: `80–85%` limits, Helper-assisted plugged-in `80%→75%` and `62%→60%` discharge & hold, pause, Sailing idle/refill, Heat Guard, Low Power Mode rules, MagSafe LED values, and coding-agent `caffeinate` auto-awake. Full `100%→15%→100%` calibration cycles, Top Up auto-cancel, post-macOS-calibration actions, High Power Mode switching, global hotkeys, clamshell discharge, sleep-charging pause, and macOS 26 or earlier SMC direct backends (`CHTE`/`CH0B`) were verified via release build and the 75-case self-test suite.
 
 ---
 
@@ -282,7 +282,7 @@ sudo bash scripts/uninstall-helper.sh
 
 macOS 26 이하에서 Helper가 없으면 배터리 모니터링과 절전 방지 기능만 동작하며, 충전 제한 컨트롤은 Helper 설치 전까지 비활성 상태로 안전하게 잠깁니다. Intel Mac은 지원하지 않습니다.
 
-> **실제 맥 확인 범위 (macOS 27.4, Apple Silicon):** `80–85%` 제한, Helper를 통한 `80%→75%` 및 `62%→60%` 방전·유지, 일시정지, Sailing 대기·재충전, 발열 보호, 저전력 규칙, MagSafe LED 값, 코딩 에이전트 실행 중 `caffeinate` 자동 절전 방지를 실기 확인했습니다. 전체 `100%→15%→100%` 보정 사이클, Top Up 자동 해제, macOS 자동 보정 후속 동작, 고성능 모드 실전환, 전역 단축키, 클램쉘 방전, 수면 중 충전 중지, macOS 26 이하 SMC 직접 제어(`CHTE`/`CH0B`)는 릴리스 빌드 및 59개 셀프테스트로 검증했습니다.
+> **실제 맥 확인 범위 (macOS 27.4, Apple Silicon):** `80–85%` 제한, Helper를 통한 `80%→75%` 및 `62%→60%` 방전·유지, 일시정지, Sailing 대기·재충전, 발열 보호, 저전력 규칙, MagSafe LED 값, 코딩 에이전트 실행 중 `caffeinate` 자동 절전 방지를 실기 확인했습니다. 전체 `100%→15%→100%` 보정 사이클, Top Up 자동 해제, macOS 자동 보정 후속 동작, 고성능 모드 실전환, 전역 단축키, 클램쉘 방전, 수면 중 충전 중지, macOS 26 이하 SMC 직접 제어(`CHTE`/`CH0B`)는 릴리스 빌드 및 75개 셀프테스트로 검증했습니다.
 
 ---
 
@@ -421,7 +421,7 @@ cp -R dist/MacBatteryGuard.app /Applications/
 
 macOS 26 以下で Helper 未導入時は監視とスリープ防止のみ動作し、充電制限操作は安全のため無効化されます。Intel Mac 非対応。
 
-> **実機確認範囲（macOS 27.4）:** `80–85%` 上限、Helper による `80%→75%`・`62%→60%` 放電・維持、一時停止、Sailing、発熱保護、低電力ルール、MagSafe LED 値、エージェント稼働時の `caffeinate` 動作を実機検証済み。全工程キャリブ、Top Up 自動解除、macOS 自動補正後動作、高出力実切替、グローバルショートカット、クラムシェル放電、スリープ中停止、macOS 26 以下 SMC 直接制御はビルドと 59 件のセルフテストで検証済みです。
+> **実機確認範囲（macOS 27.4）:** `80–85%` 上限、Helper による `80%→75%`・`62%→60%` 放電・維持、一時停止、Sailing、発熱保護、低電力ルール、MagSafe LED 値、エージェント稼働時の `caffeinate` 動作を実機検証済み。全工程キャリブ、Top Up 自動解除、macOS 自動補正後動作、高出力実切替、グローバルショートカット、クラムシェル放電、スリープ中停止、macOS 26 以下 SMC 直接制御はビルドと 75 件のセルフテストで検証済みです。
 
 ### 主な使い方
 
@@ -493,7 +493,7 @@ cp -R dist/MacBatteryGuard.app /Applications/
 
 在 macOS 26 及以下未安装 Helper 时，仅启用电池监控与防休眠，充电限制控件保持禁用以避免误操作。不支持 Intel Mac。
 
-> **实机验证范围（macOS 27.4）：** 已实机验证 `80–85%` 上限、Helper 插电 `80%→75%` 与 `62%→60%` 放电保持、暂停、Sailing、过热保护、低电量规则、MagSafe 指示灯值及代理防休眠 `caffeinate`；完整 4 阶段校准、Top Up 超时恢复、macOS 自动校准后行为、高功率实机切换、全局快捷键、合盖放电、休眠暂停及 macOS 26 以下 SMC 后端已通过构建与 59 项单元测试验证。
+> **实机验证范围（macOS 27.4）：** 已实机验证 `80–85%` 上限、Helper 插电 `80%→75%` 与 `62%→60%` 放电保持、暂停、Sailing、过热保护、低电量规则、MagSafe 指示灯值及代理防休眠 `caffeinate`；完整 4 阶段校准、Top Up 超时恢复、macOS 自动校准后行为、高功率实机切换、全局快捷键、合盖放电、休眠暂停及 macOS 26 以下 SMC 后端已通过构建与 75 项单元测试验证。
 
 ### 核心用法指南
 

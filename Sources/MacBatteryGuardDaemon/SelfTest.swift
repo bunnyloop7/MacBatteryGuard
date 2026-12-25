@@ -1673,7 +1673,7 @@ enum SelfTestRunner {
             }
         }()
         let payload = DaemonStatusPayload(
-            daemonVersion: "0.2.2", isRunningAsRoot: true, snapshot: makeSnapshot(pct: 70),
+            daemonVersion: "0.3.0", isRunningAsRoot: true, snapshot: makeSnapshot(pct: 70),
             capabilities: SimulatedMac.caps,
             decision: PolicyDecision(phase: .charging, action: .allowCharging, magSafeLED: .orange, reason: "", calibrationStage: .idle, topUpActive: false, calibrationDue: false),
             settings: AppSettings(), conflicts: [], lastHardwareError: nil,
