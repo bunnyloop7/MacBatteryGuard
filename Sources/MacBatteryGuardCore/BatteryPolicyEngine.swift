@@ -156,7 +156,7 @@ public struct BatteryPolicyEngine: Sendable {
         isMacOSCalibrating = false
         macOSCalibratingSince = nil
         topUpActive = true
-        topUpTarget = max(50, min(100, target))
+        topUpTarget = max(AutomationAction.topUpTargetRange.lowerBound, min(AutomationAction.topUpTargetRange.upperBound, target))
         topUpReachedFull = false
         topUpFullSince = nil
     }

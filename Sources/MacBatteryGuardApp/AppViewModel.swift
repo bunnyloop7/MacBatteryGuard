@@ -97,6 +97,9 @@ final class AppViewModel: ObservableObject {
     private let networkQueue = DispatchQueue(label: "com.bunnyloop7.MacBatteryGuard.network", qos: .utility)
     private let scheduleLedgerStore = ScheduleLedgerStore()
     private var scheduleLedger: ScheduleExecutionLedger
+    private let launchedAt = Date()
+    private var hasSyncedHelperLedgerOnce = false
+    private static let coldStartHelperSyncGrace: TimeInterval = 15
     private var unplugDebouncer = UnplugDebouncer(thresholdSeconds: 15)
     private var isConfirmedUnplugged = false
     private var lastSeenDaemonRevision: Int?
@@ -473,10 +476,12 @@ final class AppViewModel: ObservableObject {
         if isColdPaused != status.isColdPaused {
             isColdPaused = status.isColdPaused
         }
+        hasSyncedHelperLedgerOnce = true
         if !status.executedScheduleKeys.isEmpty {
             let merged = scheduleLedger.merge(keys: status.executedScheduleKeys)
             if merged {
                 try? scheduleLedgerStore.save(scheduleLedger)
+                lastScheduleLedgerSave = Date()
             }
             var disabledAnyOneTime = false
             for idx in settings.extra.schedule.indices {
@@ -928,7 +933,9 @@ final class AppViewModel: ObservableObject {
     }
 
     func startTopUp(target: Int) {
-        let minTarget = usesNativeLimit ? NativeChargeLimitClient.supportedRange.lowerBound : 50
+        let minTarget = usesNativeLimit
+            ? NativeChargeLimitClient.supportedRange.lowerBound
+            : AutomationAction.topUpTargetRange.lowerBound
         let clamped = max(minTarget, min(100, target))
         clearPresetUndo()
         if usesNativeLimit {
@@ -945,7 +952,7 @@ final class AppViewModel: ObservableObject {
     func chargeToCurrentLimitNow() {
         guard helperConnected else { return askForHelper() }
         let upper = settings.effectivePolicy.upperLimit
-        guard snapshot.percentage < upper else { return }
+        guard AutomationAction.topUpTargetRange.contains(upper), snapshot.percentage < upper else { return }
         startTopUp(target: upper)
     }
 
@@ -1333,29 +1340,34 @@ final class AppViewModel: ObservableObject {
     private func runSchedule() {
         let now = Date()
         let since = scheduleLedger.lastCheckedAt ?? now.addingTimeInterval(-ScheduleRule.grace)
-        scheduleLedger.lastCheckedAt = now
-        var duePairs: [(rule: ScheduleRule, fireDate: Date, key: String)] = []
-        for rule in settings.extra.schedule where rule.isOn {
-            guard let fire = rule.dueFireDate(since: since, now: now) else { continue }
-            let key = ScheduleExecutionLedger.key(ruleID: rule.id, scheduledAt: fire)
-            if scheduleLedger.contains(key) { continue }
-            if rule.weekdays.isEmpty && scheduleLedger.hasAnyExecution(for: rule.id) { continue }
-            duePairs.append((rule, fire, key))
+        let awaitingHelperSync = !hasSyncedHelperLedgerOnce
+            && FileManager.default.fileExists(atPath: ipc.socketPath)
+            && now.timeIntervalSince(launchedAt) < Self.coldStartHelperSyncGrace
+        let eval = scheduleLedger.evaluateAppDueRules(
+            rules: settings.extra.schedule,
+            since: since,
+            now: now,
+            awaitingHelperLedgerSync: awaitingHelperSync
+        )
+        if !eval.deferredDaemonRules {
+            scheduleLedger.lastCheckedAt = now
         }
-        guard !duePairs.isEmpty else {
-            if now.timeIntervalSince(lastScheduleLedgerSave) >= 60 {
+        if !eval.oneTimeRuleIDsToDisable.isEmpty {
+            let disableSet = Set(eval.oneTimeRuleIDsToDisable)
+            saveSettings { settings in
+                for index in settings.extra.schedule.indices where disableSet.contains(settings.extra.schedule[index].id) {
+                    settings.extra.schedule[index].isOn = false
+                }
+            }
+        }
+        guard !eval.toExecute.isEmpty else {
+            if !eval.deferredDaemonRules && now.timeIntervalSince(lastScheduleLedgerSave) >= 60 {
                 try? scheduleLedgerStore.save(scheduleLedger)
                 lastScheduleLedgerSave = now
             }
             return
         }
-        saveSettings { settings in
-            for item in duePairs where item.rule.weekdays.isEmpty {
-                guard let index = settings.extra.schedule.firstIndex(where: { $0.id == item.rule.id }) else { continue }
-                settings.extra.schedule[index].isOn = false
-            }
-        }
-        for item in duePairs {
+        for item in eval.toExecute {
             let rule = item.rule
             if (rule.action.needsHelper && !helperConnected)
                 || (rule.action.needsChargeControl && !canControlCharging) {

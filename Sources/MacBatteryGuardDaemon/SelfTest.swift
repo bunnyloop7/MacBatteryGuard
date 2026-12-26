@@ -1829,15 +1829,51 @@ enum SelfTestRunner {
         cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
         let tBefore = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 6, minute: 55))!
         let tAfter = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 7, minute: 5))!
-        let schedRule = ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: [])
-        let fireDate = schedRule.dueFireDate(since: tBefore, now: tAfter, calendar: cal)
-        var daemonLedger = ScheduleExecutionLedger()
-        var appLedger = ScheduleExecutionLedger()
-        let key = fireDate.map { ScheduleExecutionLedger.key(ruleID: schedRule.id, scheduledAt: $0) }
-        if let key { daemonLedger.record(key: key, at: tAfter) }
+        let oneTimeRule = ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: [])
+        let recurringRule = ScheduleRule(action: .setLimit(80), hour: 7, minute: 0, weekdays: Set(1...7))
+        let awakeRule = ScheduleRule(action: .keepAwake(hours: 2), hour: 7, minute: 0, weekdays: Set(1...7))
+        let allRules = [oneTimeRule, recurringRule, awakeRule]
+
+        // Step A: Daemon runs while app is closed and records execution keys in daemon ledger.
+        var daemonLedger = ScheduleExecutionLedger(lastCheckedAt: tBefore)
+        for r in allRules where r.action.isDaemonExecutable {
+            if let f = r.dueFireDate(since: tBefore, now: tAfter, calendar: cal) {
+                daemonLedger.record(ruleID: r.id, scheduledAt: f, at: tAfter)
+            }
+        }
+        // Step B: App launches with stale lastCheckedAt (tBefore) BEFORE first helper status arrives.
+        // Daemon-executable rules must be deferred (0 fires), while app-only awake rule still runs.
+        var appLedger = ScheduleExecutionLedger(lastCheckedAt: tBefore)
+        let evalBeforeSync = appLedger.evaluateAppDueRules(
+            rules: allRules, since: tBefore, now: tAfter, awaitingHelperLedgerSync: true, calendar: cal
+        )
+        let deferredBeforeSync = evalBeforeSync.deferredDaemonRules
+            && evalBeforeSync.toExecute.map(\.rule.id) == [awakeRule.id]
+            && evalBeforeSync.oneTimeRuleIDsToDisable.isEmpty
+        if let awakeItem = evalBeforeSync.toExecute.first {
+            appLedger.record(key: awakeItem.key, at: tAfter)
+        }
+        // Step C: Helper status arrives and app merges executedScheduleKeys, then evaluates again.
+        // Neither oneTimeRule nor recurringRule re-executes; oneTimeRule is marked for disable ONCE.
         let merged = appLedger.merge(keys: daemonLedger.activeKeys(now: tAfter), at: tAfter)
-        let appSkipsDuplicate = key.map { appLedger.contains($0) } == true
-        let oneTimeDone = appLedger.hasAnyExecution(for: schedRule.id)
+        let evalAfterSync = appLedger.evaluateAppDueRules(
+            rules: allRules, since: tBefore, now: tAfter, awaitingHelperLedgerSync: false, calendar: cal
+        )
+        let noDuplicateAfterSync = evalAfterSync.toExecute.isEmpty
+            && evalAfterSync.oneTimeRuleIDsToDisable == [oneTimeRule.id]
+        var disabledRules = allRules
+        disabledRules[0].isOn = false
+        let evalSecondPass = appLedger.evaluateAppDueRules(
+            rules: disabledRules, since: tBefore, now: tAfter, awaitingHelperLedgerSync: false, calendar: cal
+        )
+        let disabledOnlyOnce = evalSecondPass.toExecute.isEmpty && evalSecondPass.oneTimeRuleIDsToDisable.isEmpty
+
+        let liveAssertion = DaemonSleepAssertion()
+        liveAssertion.setActive(true, reason: "MacBatteryGuard selftest assertion")
+        let assertionHeld = liveAssertion.isActive
+        liveAssertion.release()
+        let assertionReleased = !liveAssertion.isActive
+
         let ledgerDir = FileManager.default.temporaryDirectory.appendingPathComponent("mbg-sched-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: ledgerDir) }
         let ledgerStore = ScheduleLedgerStore(fileURL: ledgerDir.appendingPathComponent("ledger.json"))
@@ -1845,11 +1881,12 @@ enum SelfTestRunner {
         let reloadedLedger = ledgerStore.load()
         check(
             holdCal && noHoldPaused && noHoldBattery && noHoldOverheat && holdUntilLimit
-                && fireDate != nil && merged && appSkipsDuplicate && oneTimeDone
-                && reloadedLedger.contains(key ?? "")
+                && assertionHeld && assertionReleased
+                && deferredBeforeSync && merged && noDuplicateAfterSync && disabledOnlyOnce
+                && reloadedLedger.hasAnyExecution(for: oneTimeRule.id)
                 && AutomationAction.topUp.isDaemonExecutable && !AutomationAction.keepAwake(hours: 1).isDaemonExecutable,
-            "v0.3.1 #3: DaemonSleepAssertion policy and ScheduleExecutionLedger prevent double-firing across daemon and app",
-            "\(holdCal) \(appSkipsDuplicate) \(oneTimeDone)"
+            "v0.3.1 #3: DaemonSleepAssertion lifecycle and daemon->app cold-start schedule handoff prevent double-firing before and after sync",
+            "\(assertionHeld) \(assertionReleased) \(deferredBeforeSync) \(noDuplicateAfterSync) \(disabledOnlyOnce)"
         )
 
         // v0.3.1-4: Network gateway fingerprint (salted hash, normalization, ContextProfile matching)
@@ -1925,6 +1962,12 @@ enum SelfTestRunner {
         sailQuick.startTopUp(target: 60)
         let chargeTo60 = sailQuick.evaluate(snapshot: makeSnapshot(pct: 53, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(10))
         let lim60 = sailQuick.macOSLimit(for: chargeTo60, percentage: 53, settings: desk60)
+        // Targets below the 55-100 Top Up contract range are clamped cleanly and hidden in UI/CLI/URL.
+        var lowTopUpEngine = BatteryPolicyEngine()
+        lowTopUpEngine.startTopUp(target: 52)
+        let sub55ClampedTo55 = lowTopUpEngine.topUpTarget == 55
+            && !AutomationAction.topUpTargetRange.contains(52)
+            && AutomationAction.topUpTargetRange.contains(60)
 
         var avg = PowerRollingAverage()
         let chgSnap = makeSnapshot(pct: 70, charging: true, ac: true, powerW: 30.0)
@@ -1946,10 +1989,11 @@ enum SelfTestRunner {
         let clearedOnProgress = !stallEngine.calibrationStallWarning
         check(
             resting53.phase == .sailingResting && chargeTo60.phase == .topUpCharging && lim60 == 60
+                && sub55ClampedTo55
                 && (etaTo80 ?? 0) > 0 && (etaDrain60 ?? 0) > 0
                 && beforeStall && atStall && clearedOnProgress,
-            "v0.3.1 #7: Sailing 1-click limit charge (60%), smoothed charge/discharge ETA, and 45m calibration stall guard work",
-            "\(resting53.phase) \(chargeTo60.phase) \(String(describing: etaTo80)) \(String(describing: etaDrain60)) \(atStall)"
+            "v0.3.1 #7: Sailing 1-click limit charge (60%, 55-100 contract guard), smoothed charge/discharge ETA, and 45m calibration stall guard work",
+            "\(resting53.phase) \(chargeTo60.phase) \(sub55ClampedTo55) \(String(describing: etaTo80)) \(String(describing: etaDrain60)) \(atStall)"
         )
 
         // v0.3.1-8: Cold Protection (including sub-zero vs invalid sensor) + BatteryHealthAnalysis + legacy decode regressions

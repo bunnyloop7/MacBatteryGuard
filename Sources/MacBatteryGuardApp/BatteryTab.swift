@@ -138,7 +138,11 @@ struct BatteryTab: View {
                 return [80, 90, 100].filter { $0 > (vm.nativeLimit?.effectiveLimit ?? 80) && vm.limitOptions.contains($0) }
             }
             var opts = [80, 90, 100]
-            if upperLimit < 100 && vm.snapshot.percentage < upperLimit && !opts.contains(upperLimit) {
+            if vm.decision?.phase == .sailingResting
+                && AutomationAction.topUpTargetRange.contains(upperLimit)
+                && upperLimit < 100
+                && vm.snapshot.percentage < upperLimit
+                && !opts.contains(upperLimit) {
                 opts.insert(upperLimit, at: 0)
             }
             return opts.sorted()
@@ -189,7 +193,10 @@ struct BatteryTab: View {
         let levels = stride(from: 90, through: vm.capabilities?.holdFloor ?? 20, by: -10)
             .filter { $0 < vm.snapshot.percentage }
         let canDrainToLimit = vm.snapshot.percentage > limit && limit >= 20
-        let canChargeToLimitNow = phase == .sailingResting && vm.snapshot.percentage < limit && !isCalibrating
+        let canChargeToLimitNow = phase == .sailingResting
+            && AutomationAction.topUpTargetRange.contains(limit)
+            && vm.snapshot.percentage < limit
+            && !isCalibrating
         return VStack(spacing: 6) {
             if canChargeToLimitNow {
                 Button {

@@ -178,6 +178,57 @@ public struct ScheduleExecutionLedger: Codable, Sendable, Equatable {
         let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
         return entries.filter { $0.value >= cutoff }.keys.sorted()
     }
+
+    public struct DueEvaluation: Sendable, Equatable {
+        public let toExecute: [(rule: ScheduleRule, fireDate: Date, key: String)]
+        public let oneTimeRuleIDsToDisable: [UUID]
+        public let deferredDaemonRules: Bool
+
+        public static func == (lhs: DueEvaluation, rhs: DueEvaluation) -> Bool {
+            lhs.toExecute.map(\.key) == rhs.toExecute.map(\.key)
+                && lhs.oneTimeRuleIDsToDisable == rhs.oneTimeRuleIDsToDisable
+                && lhs.deferredDaemonRules == rhs.deferredDaemonRules
+        }
+    }
+
+    /// Evaluates due schedule rules for the GUI app with strict daemon-handoff deduplication.
+    /// When `awaitingHelperLedgerSync` is true (helper socket exists on cold start and initial
+    /// daemon status has not yet been merged), daemon-executable rules are deferred instead of
+    /// firing before `executedScheduleKeys` arrive.
+    public func evaluateAppDueRules(
+        rules: [ScheduleRule],
+        since: Date,
+        now: Date,
+        awaitingHelperLedgerSync: Bool,
+        calendar: Calendar = .current
+    ) -> DueEvaluation {
+        var toExecute: [(rule: ScheduleRule, fireDate: Date, key: String)] = []
+        var disableIDs: [UUID] = []
+        var deferred = false
+
+        for rule in rules where rule.isOn {
+            if rule.weekdays.isEmpty && hasAnyExecution(for: rule.id) {
+                disableIDs.append(rule.id)
+                continue
+            }
+            guard let fire = rule.dueFireDate(since: since, now: now, calendar: calendar) else { continue }
+            let key = Self.key(ruleID: rule.id, scheduledAt: fire)
+            if contains(key) { continue }
+            if awaitingHelperLedgerSync && rule.action.isDaemonExecutable {
+                deferred = true
+                continue
+            }
+            toExecute.append((rule: rule, fireDate: fire, key: key))
+            if rule.weekdays.isEmpty {
+                disableIDs.append(rule.id)
+            }
+        }
+        return DueEvaluation(
+            toExecute: toExecute,
+            oneTimeRuleIDsToDisable: disableIDs,
+            deferredDaemonRules: deferred
+        )
+    }
 }
 
 public final class ScheduleLedgerStore: Sendable {
