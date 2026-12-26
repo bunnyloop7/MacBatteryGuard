@@ -1889,6 +1889,57 @@ enum SelfTestRunner {
             "\(assertionHeld) \(assertionReleased) \(deferredBeforeSync) \(noDuplicateAfterSync) \(disabledOnlyOnce)"
         )
 
+        // v0.3.1-3b: Upgrade (missing ledger file) & 5-day offline gap catch-up bounds
+        let emptyLedgerStore = ScheduleLedgerStore(
+            fileURL: ledgerDir.appendingPathComponent("nonexistent-first-launch.json")
+        )
+        var freshLedger = emptyLedgerStore.load()
+        let firstLaunchNow = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 7, minute: 10))!
+        if freshLedger.lastCheckedAt == nil {
+            freshLedger.lastCheckedAt = firstLaunchNow
+        }
+        let rule10mAgo = ScheduleRule(action: .setLimit(80), hour: 7, minute: 0, weekdays: Set(1...7))
+        let oneTime10mAgo = ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: [])
+        let rule2hAgo = ScheduleRule(action: .setLimit(60), hour: 5, minute: 0, weekdays: Set(1...7))
+        let upgradeEval = freshLedger.evaluateAppDueRules(
+            rules: [rule10mAgo, oneTime10mAgo, rule2hAgo],
+            since: freshLedger.lastCheckedAt!,
+            now: firstLaunchNow,
+            awaitingHelperLedgerSync: false,
+            calendar: cal
+        )
+        let upgradeRunsNothingPast = upgradeEval.toExecute.isEmpty && upgradeEval.oneTimeRuleIDsToDisable.isEmpty
+
+        let fiveDaysAgo = firstLaunchNow.addingTimeInterval(-5 * 86_400)
+        var gapLedger = ScheduleExecutionLedger(lastCheckedAt: fiveDaysAgo)
+        let gapEval = gapLedger.evaluateAppDueRules(
+            rules: [rule10mAgo, oneTime10mAgo, rule2hAgo],
+            since: fiveDaysAgo,
+            now: firstLaunchNow,
+            awaitingHelperLedgerSync: false,
+            calendar: cal
+        )
+        let gapOnlyRecentOnce = Set(gapEval.toExecute.map(\.rule.id)) == Set([rule10mAgo.id, oneTime10mAgo.id])
+            && gapEval.toExecute.count == 2
+            && !gapEval.toExecute.contains(where: { $0.rule.id == rule2hAgo.id })
+            && gapEval.oneTimeRuleIDsToDisable == [oneTime10mAgo.id]
+        for item in gapEval.toExecute { gapLedger.record(key: item.key, at: firstLaunchNow) }
+        var postGapRules = [rule10mAgo, oneTime10mAgo, rule2hAgo]
+        postGapRules[1].isOn = false
+        let gapSecondPass = gapLedger.evaluateAppDueRules(
+            rules: postGapRules,
+            since: fiveDaysAgo,
+            now: firstLaunchNow,
+            awaitingHelperLedgerSync: false,
+            calendar: cal
+        )
+        let gapIdempotent = gapSecondPass.toExecute.isEmpty && gapSecondPass.oneTimeRuleIDsToDisable.isEmpty
+        check(
+            upgradeRunsNothingPast && gapOnlyRecentOnce && gapIdempotent,
+            "v0.3.1 #3b: Missing-ledger upgrade skips past rules and 5-day offline gap caps catch-up to 30m grace with 1x execution",
+            "\(upgradeRunsNothingPast) \(gapOnlyRecentOnce) \(gapIdempotent)"
+        )
+
         // v0.3.1-4: Network gateway fingerprint (salted hash, normalization, ContextProfile matching)
         let macNorm = NetworkContextReader.normalizeMAC("28:4E:e9:82:5:B4")
         let macRejectMulti = NetworkContextReader.normalizeMAC("01:00:5e:00:00:01")
