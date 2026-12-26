@@ -281,7 +281,7 @@ final class AppThrottleController {
         return buffer.0
     }
 
-    private static func audioActivePIDs() -> Set<pid_t> {
+    static func audioActivePIDs() -> Set<pid_t> {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,

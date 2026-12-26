@@ -62,3 +62,60 @@ public struct EnergyUse: Sendable, Equatable, Identifiable {
         .sorted { ($0.impact, $1.path) > ($1.impact, $0.path) }
     }
 }
+
+/// Detects sustained high battery discharge on battery power so an on-demand `EnergyUse` lookup runs
+/// only when a real runaway drain persists (zero idle polling overhead).
+public struct HighEnergyDrainMonitor: Sendable, Equatable {
+    public static let defaultSustainSeconds: TimeInterval = 180
+    public static let defaultCooldownSeconds: TimeInterval = 1800
+    public static let hysteresisRatio: Double = 0.85
+
+    public let sustainSeconds: TimeInterval
+    public let cooldownSeconds: TimeInterval
+    private var highSince: Date?
+    private var lastAlertAt: Date?
+
+    public init(
+        sustainSeconds: TimeInterval = defaultSustainSeconds,
+        cooldownSeconds: TimeInterval = defaultCooldownSeconds
+    ) {
+        self.sustainSeconds = max(10, sustainSeconds)
+        self.cooldownSeconds = max(60, cooldownSeconds)
+    }
+
+    public mutating func reset() {
+        highSince = nil
+    }
+
+    /// Returns true once per cooldown window when running strictly on battery (not force-discharging)
+    /// and discharge wattage stays at or above `thresholdWatts` for `sustainSeconds`.
+    public mutating func update(
+        snapshot: BatterySnapshot,
+        thresholdWatts: Double,
+        isForceDischarging: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard !snapshot.externalConnected, !isForceDischarging, thresholdWatts > 0 else {
+            highSince = nil
+            return false
+        }
+        let drainW = max(0.0, -snapshot.powerW)
+        if let start = highSince {
+            if drainW < thresholdWatts * Self.hysteresisRatio {
+                highSince = nil
+                return false
+            }
+            guard now.timeIntervalSince(start) >= sustainSeconds else { return false }
+            if let last = lastAlertAt, now.timeIntervalSince(last) < cooldownSeconds {
+                return false
+            }
+            lastAlertAt = now
+            highSince = nil
+            return true
+        }
+        if drainW >= thresholdWatts {
+            highSince = now
+        }
+        return false
+    }
+}

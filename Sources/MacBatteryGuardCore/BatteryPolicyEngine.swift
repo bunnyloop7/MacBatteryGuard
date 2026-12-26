@@ -100,8 +100,10 @@ public struct BatteryPolicyEngine: Sendable {
     public private(set) var topUpReachedFull: Bool = false
     public private(set) var topUpFullSince: Date?
     public private(set) var isThermalPaused: Bool = false
+    public private(set) var isColdPaused: Bool = false
     public private(set) var isSailingResting: Bool = false
     public private(set) var isMacOSCalibrating: Bool = false
+    public private(set) var calibrationStallWarning: Bool = false
     public private(set) var lastCalibrationCompletedDate: Date?
     public private(set) var frozenHoldLimit: Int?
     /// Charging stays off at or below this level until the user resumes or unplugs.
@@ -110,10 +112,15 @@ public struct BatteryPolicyEngine: Sendable {
     private var isCuttingAdapter = false
     private var lastUpperLimit: Int?
     private var macOSCalibratingSince: Date?
+    private var calibrationProgressStage: CalibrationStage = .idle
+    private var calibrationProgressPct: Int?
+    private var calibrationProgressAt: Date?
     private var unplugDebouncer: UnplugDebouncer
 
     /// Sustained time charging past an enforced macOS limit before classifying as macOS calibration.
     public static let macOSCalibrationConfirmSeconds: TimeInterval = 60
+    /// Sustained time without expected battery % progress during active plugged-in calibration before warning.
+    public static let calibrationStallSeconds: TimeInterval = 45 * 60
 
     public init(lastCalibrationDate: Date? = nil, unplugDebounceSeconds: TimeInterval = 15) {
         self.lastCalibrationCompletedDate = lastCalibrationDate
@@ -149,7 +156,7 @@ public struct BatteryPolicyEngine: Sendable {
         isMacOSCalibrating = false
         macOSCalibratingSince = nil
         topUpActive = true
-        topUpTarget = max(55, min(100, target))
+        topUpTarget = max(50, min(100, target))
         topUpReachedFull = false
         topUpFullSince = nil
     }
@@ -175,17 +182,20 @@ public struct BatteryPolicyEngine: Sendable {
         calibrationStage = .chargingTo100
         calibrationStartedAt = now
         isCalibrationPaused = false
+        resetCalibrationProgress()
     }
 
     public mutating func pauseCalibration() {
         guard calibrationStage != .idle else { return }
         isCalibrationPaused = true
+        resetCalibrationProgress()
     }
 
     public mutating func resumeCalibration() {
         guard calibrationStage != .idle else { return }
         isCalibrationPaused = false
         frozenHoldLimit = nil
+        resetCalibrationProgress()
     }
 
     public mutating func restoreCalibration(stage: CalibrationStage, startedAt: Date, isPaused: Bool) {
@@ -201,6 +211,7 @@ public struct BatteryPolicyEngine: Sendable {
         calibrationStage = stage
         calibrationStartedAt = startedAt
         isCalibrationPaused = isPaused
+        resetCalibrationProgress()
     }
 
     public mutating func cancelCalibration() {
@@ -208,6 +219,14 @@ public struct BatteryPolicyEngine: Sendable {
         calibrationStartedAt = nil
         isCalibrationPaused = false
         frozenHoldLimit = nil
+        resetCalibrationProgress()
+    }
+
+    private mutating func resetCalibrationProgress() {
+        calibrationProgressStage = .idle
+        calibrationProgressPct = nil
+        calibrationProgressAt = nil
+        calibrationStallWarning = false
     }
 
     public mutating func evaluate(
@@ -215,6 +234,7 @@ public struct BatteryPolicyEngine: Sendable {
         settings: AppSettings,
         capabilities: SMCCapabilities,
         observedMacOSLimit: Int? = nil,
+        macOSFullChargeOverride: Bool = false,
         now: Date = Date()
     ) -> PolicyDecision {
         let decision = decide(
@@ -222,6 +242,7 @@ public struct BatteryPolicyEngine: Sendable {
             settings: settings,
             capabilities: capabilities,
             observedMacOSLimit: observedMacOSLimit,
+            macOSFullChargeOverride: macOSFullChargeOverride,
             now: now
         )
         updateFrozenHoldLimit(decision: decision, snapshot: snapshot, settings: settings, capabilities: capabilities)
@@ -306,6 +327,7 @@ public struct BatteryPolicyEngine: Sendable {
         settings: AppSettings,
         capabilities: SMCCapabilities,
         observedMacOSLimit: Int?,
+        macOSFullChargeOverride: Bool,
         now: Date
     ) -> PolicyDecision {
         let policy = settings.effectivePolicy
@@ -355,6 +377,8 @@ public struct BatteryPolicyEngine: Sendable {
                 isSailingResting = true
             }
             isThermalPaused = false
+            isColdPaused = false
+            resetCalibrationProgress()
             return PolicyDecision(
                 phase: .onBattery,
                 action: .noChange,
@@ -368,7 +392,7 @@ public struct BatteryPolicyEngine: Sendable {
 
         _ = unplugDebouncer.update(externalConnected: true, now: now)
 
-        if policy.thermalGuardEnabled && snapshot.temperatureC > 0 {
+        if policy.thermalGuardEnabled && snapshot.isTemperatureValid {
             let pauseThreshold = calibrationStage == .idle
                 ? policy.thermalPauseC
                 : policy.thermalPauseC + 4.0
@@ -381,16 +405,30 @@ public struct BatteryPolicyEngine: Sendable {
             isThermalPaused = false
         }
 
-        if isThermalPaused {
+        if settings.extra.coldGuardEnabled && snapshot.isTemperatureValid {
+            if !isColdPaused && snapshot.temperatureC <= settings.extra.coldPauseC {
+                isColdPaused = true
+            } else if isColdPaused && snapshot.temperatureC >= settings.extra.coldResumeC {
+                isColdPaused = false
+            }
+        } else {
+            isColdPaused = false
+        }
+
+        if isThermalPaused || isColdPaused {
             let action: HardwareAction = capabilities.chargeBackend == .firmwareHysteresis
                 ? .setFirmwareHysteresis(lower: 40, upper: min(max(45, snapshot.percentage - 1), 50))
                 : .inhibitCharging
+            let reason = isColdPaused
+                ? String(format: "Cold guard active (%.1f°C ≤ %.1f°C). Charging paused until %.1f°C.",
+                         snapshot.temperatureC, settings.extra.coldPauseC, settings.extra.coldResumeC)
+                : String(format: "Thermal guard active (%.1f°C ≥ %.1f°C). Charging paused until %.1f°C.",
+                         snapshot.temperatureC, policy.thermalPauseC, policy.thermalResumeC)
             return PolicyDecision(
                 phase: .thermalPaused,
                 action: action,
                 magSafeLED: .green,
-                reason: String(format: "Thermal guard active (%.1f°C ≥ %.1f°C). Charging paused until %.1f°C.",
-                               snapshot.temperatureC, policy.thermalPauseC, policy.thermalResumeC),
+                reason: reason,
                 calibrationStage: calibrationStage,
                 topUpActive: topUpActive,
                 calibrationDue: calibrationDue
@@ -478,7 +516,11 @@ public struct BatteryPolicyEngine: Sendable {
 
         let limitEnforcedBelowFull = observedMacOSLimit.map { $0 < 100 } ?? true
         if capabilities.chargeBackend == .macOSLimit && policy.upperLimit < 100 && limitEnforcedBelowFull {
-            if snapshot.isCharging && snapshot.percentage > policy.upperLimit + 1 {
+            let activelyCharging = snapshot.isCharging || snapshot.chargeDirection == .intoTheBattery
+            if macOSFullChargeOverride && activelyCharging {
+                isMacOSCalibrating = true
+                macOSCalibratingSince = macOSCalibratingSince ?? now
+            } else if snapshot.isCharging && snapshot.percentage > policy.upperLimit + 1 {
                 if macOSCalibratingSince == nil { macOSCalibratingSince = now }
                 if let since = macOSCalibratingSince,
                    now.timeIntervalSince(since) >= Self.macOSCalibrationConfirmSeconds {
@@ -637,6 +679,7 @@ public struct BatteryPolicyEngine: Sendable {
         }
 
         if isCalibrationPaused {
+            resetCalibrationProgress()
             return PolicyDecision(
                 phase: .calibrating,
                 action: .inhibitCharging,
@@ -647,6 +690,8 @@ public struct BatteryPolicyEngine: Sendable {
                 calibrationDue: calibrationDue
             )
         }
+
+        updateCalibrationProgress(stage: calibrationStage, percentage: snapshot.percentage, now: now)
 
         switch calibrationStage {
         case .idle:
@@ -727,6 +772,7 @@ public struct BatteryPolicyEngine: Sendable {
                     calibrationStage = .idle
                     calibrationStartedAt = nil
                     isCalibrationPaused = false
+                    resetCalibrationProgress()
                     lastCalibrationCompletedDate = now
                     return PolicyDecision(
                         phase: .holdingAtLimit,
@@ -756,6 +802,7 @@ public struct BatteryPolicyEngine: Sendable {
                 calibrationStage = .idle
                 calibrationStartedAt = nil
                 isCalibrationPaused = false
+                resetCalibrationProgress()
                 lastCalibrationCompletedDate = now
                 isSailingResting = true
                 let holdAction: HardwareAction = capabilities.chargeBackend == .firmwareHysteresis
@@ -780,6 +827,42 @@ public struct BatteryPolicyEngine: Sendable {
                 topUpActive: false,
                 calibrationDue: calibrationDue
             )
+        }
+    }
+
+    private mutating func updateCalibrationProgress(stage: CalibrationStage, percentage: Int, now: Date) {
+        guard stage != .idle else {
+            resetCalibrationProgress()
+            return
+        }
+        if calibrationProgressStage != stage {
+            calibrationProgressStage = stage
+            calibrationProgressPct = percentage
+            calibrationProgressAt = now
+            calibrationStallWarning = false
+            return
+        }
+        guard let lastPct = calibrationProgressPct, let lastAt = calibrationProgressAt else {
+            calibrationProgressPct = percentage
+            calibrationProgressAt = now
+            calibrationStallWarning = false
+            return
+        }
+        let madeProgress: Bool
+        switch stage {
+        case .chargingTo100, .rechargingTo100:
+            madeProgress = percentage > lastPct
+        case .dischargingTo15, .dischargingToTarget:
+            madeProgress = percentage < lastPct
+        case .idle:
+            madeProgress = true
+        }
+        if madeProgress {
+            calibrationProgressPct = percentage
+            calibrationProgressAt = now
+            calibrationStallWarning = false
+        } else if now.timeIntervalSince(lastAt) >= Self.calibrationStallSeconds {
+            calibrationStallWarning = true
         }
     }
 

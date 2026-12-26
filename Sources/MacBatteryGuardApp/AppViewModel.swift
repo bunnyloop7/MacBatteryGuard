@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import MacBatteryGuardCore
+import Network
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -29,12 +30,17 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var isCalibrationPaused = false
     @Published private(set) var topUpTarget: Int?
     @Published private(set) var chargeHoldDriftWarning = false
+    @Published private(set) var calibrationStallWarning = false
+    @Published private(set) var isColdPaused = false
     @Published private(set) var activelyThrottledBundleIDs: Set<String> = []
     @Published private(set) var activeContextProfile: ContextProfileRule?
     @Published private(set) var overriddenContextRuleID: UUID?
+    @Published private(set) var currentNetwork: NetworkFingerprintInfo?
     @Published private(set) var currentCPUUsagePercent: Double?
     @Published private(set) var activeAwakeWatchedApps: [String] = []
     @Published private(set) var isCPUAwakeActive = false
+    @Published private(set) var isAudioAwakeActive = false
+    @Published private(set) var isDisplayAwakeTriggerActive = false
     @Published private(set) var installedConflicts: [InstalledConflict] = []
     @Published private(set) var copiedConflictID: String?
     struct StatusBanner: Equatable {
@@ -83,6 +89,14 @@ final class AppViewModel: ObservableObject {
     private let appThrottleController = AppThrottleController()
     private let cpuSampler = HostCPUSampler()
     private var cpuAwakeTrigger = CPUAwakeTrigger()
+    private var highEnergyDrainMonitor = HighEnergyDrainMonitor()
+    private var isSamplingHighEnergyAlert = false
+    private let batteryEvents = BatteryEventMonitor(label: "com.bunnyloop7.MacBatteryGuard.app.events")
+    private let networkReader = NetworkContextReader()
+    private let pathMonitor = NWPathMonitor()
+    private let networkQueue = DispatchQueue(label: "com.bunnyloop7.MacBatteryGuard.network", qos: .utility)
+    private let scheduleLedgerStore = ScheduleLedgerStore()
+    private var scheduleLedger: ScheduleExecutionLedger
     private var unplugDebouncer = UnplugDebouncer(thresholdSeconds: 15)
     private var isConfirmedUnplugged = false
     private var lastSeenDaemonRevision: Int?
@@ -100,10 +114,10 @@ final class AppViewModel: ObservableObject {
     private let notifier = Notifier()
     private let systemHooks = SystemHooks()
     private let hotkeys = GlobalHotkeyManager()
-    private var lastScheduleCheck = Date()
     private var lastLocalPowerModeRead: Date = .distantPast
     private var historyDirty = false
     private var lastHistorySave: Date = .distantPast
+    private var lastScheduleLedgerSave: Date = .distantPast
     private var helperError: String?
     /// Not `lastCalibrationDate`, which also changes when automatic calibration is switched on.
     private var finishedCalibration: Date?
@@ -134,6 +148,10 @@ final class AppViewModel: ObservableObject {
         self.nativeLimitOptions = native ? nativeClient.availableLimits() : []
         self.historyURL = settingsStore.fileURL.deletingLastPathComponent().appendingPathComponent("history.json")
         self.history = BatteryHistory.load(from: historyURL)
+        self.scheduleLedger = scheduleLedgerStore.load()
+        if self.scheduleLedger.lastCheckedAt == nil {
+            self.scheduleLedger.lastCheckedAt = Date()
+        }
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -175,8 +193,53 @@ final class AppViewModel: ObservableObject {
             }
         }
         LinkReceiver.onOpen = { [weak self] url in self?.open(url) }
+        batteryEvents.start { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refresh()
+            }
+        }
+        startNetworkMonitoring()
         refresh()
         startPolling()
+    }
+
+    private func startNetworkMonitoring() {
+        let reader = networkReader
+        pathMonitor.pathUpdateHandler = { [weak self] _ in
+            let info = reader.currentFingerprint()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.currentNetwork != info {
+                    self.currentNetwork = info
+                    self.evaluateContextProfiles()
+                }
+            }
+        }
+        pathMonitor.start(queue: networkQueue)
+        networkQueue.async { [weak self] in
+            let info = reader.currentFingerprint()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.currentNetwork != info {
+                    self.currentNetwork = info
+                    self.evaluateContextProfiles()
+                }
+            }
+        }
+    }
+
+    func refreshNetworkFingerprint() {
+        let reader = networkReader
+        networkQueue.async { [weak self] in
+            let info = reader.currentFingerprint()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.currentNetwork != info {
+                    self.currentNetwork = info
+                    self.evaluateContextProfiles()
+                }
+            }
+        }
     }
 
     func startPolling() {
@@ -293,6 +356,8 @@ final class AppViewModel: ObservableObject {
                 isCalibrationPaused = false
                 topUpTarget = nil
                 chargeHoldDriftWarning = false
+                calibrationStallWarning = false
+                isColdPaused = false
                 lastSeenDaemonRevision = nil
                 lastSeenDaemonEpoch = nil
                 capabilities = localCapabilities
@@ -331,6 +396,7 @@ final class AppViewModel: ObservableObject {
         )
         let announcesTopUp = alerts.contains(.topUpComplete) && extra.alerts.contains(.topUpComplete)
         for alert in alerts where !(announcesTopUp && alert == .limitReached) { notify(alert) }
+        checkHighEnergyDrainAlert()
         if !hasCompletedInitialRefresh {
             hasCompletedInitialRefresh = true
             let queued = pendingColdStartActions
@@ -338,6 +404,51 @@ final class AppViewModel: ObservableObject {
             for action in queued { perform(action) }
         }
         runSchedule()
+    }
+
+    private var isForceDischargingNow: Bool {
+        decision?.action == .forceDischarge
+            || decision?.phase == .discharging
+            || (decision?.phase == .calibrating
+                && (decision?.calibrationStage == .dischargingTo15 || decision?.calibrationStage == .dischargingToTarget))
+    }
+
+    private func checkHighEnergyDrainAlert() {
+        guard settings.extra.alerts.contains(.highEnergyApp) else {
+            highEnergyDrainMonitor.reset()
+            return
+        }
+        guard !isSamplingHighEnergyAlert else { return }
+        let triggered = highEnergyDrainMonitor.update(
+            snapshot: snapshot,
+            thresholdWatts: settings.extra.highEnergyAlertWatts,
+            isForceDischarging: isForceDischargingNow
+        )
+        guard triggered else { return }
+        isSamplingHighEnergyAlert = true
+        let drainW = abs(snapshot.powerW)
+        let ownPath = Bundle.main.bundlePath
+        Task.detached(priority: .utility) { [weak self] in
+            let uses = EnergyUse.current().filter { $0.path != ownPath && $0.impact >= EnergyUse.significant }
+            let top = uses.first
+            await self?.finishHighEnergyAlertSample(top: top, drainWatts: drainW)
+        }
+    }
+
+    private func finishHighEnergyAlertSample(top: EnergyUse?, drainWatts: Double) {
+        isSamplingHighEnergyAlert = false
+        guard !snapshot.externalConnected, !isForceDischargingNow else { return }
+        let detail: String
+        if let top {
+            detail = l.highEnergyAppBody(name: top.name, impact: top.impact, watts: drainWatts)
+        } else {
+            detail = l.highEnergyGenericBody(watts: drainWatts)
+        }
+        notify(.highEnergyApp, detail: detail)
+    }
+
+    var healthAnalysis: BatteryHealthAnalysis {
+        BatteryHealthAnalysis.analyze(history: history, current: snapshot)
     }
 
     private func applyHelperStatus(_ status: DaemonStatusPayload, fromAppWrite: Bool = false) {
@@ -355,6 +466,29 @@ final class AppViewModel: ObservableObject {
         if topUpTarget != status.topUpTarget { topUpTarget = status.topUpTarget }
         if chargeHoldDriftWarning != status.chargeHoldDriftWarning {
             chargeHoldDriftWarning = status.chargeHoldDriftWarning
+        }
+        if calibrationStallWarning != status.calibrationStallWarning {
+            calibrationStallWarning = status.calibrationStallWarning
+        }
+        if isColdPaused != status.isColdPaused {
+            isColdPaused = status.isColdPaused
+        }
+        if !status.executedScheduleKeys.isEmpty {
+            let merged = scheduleLedger.merge(keys: status.executedScheduleKeys)
+            if merged {
+                try? scheduleLedgerStore.save(scheduleLedger)
+            }
+            var disabledAnyOneTime = false
+            for idx in settings.extra.schedule.indices {
+                let rule = settings.extra.schedule[idx]
+                if rule.isOn && rule.weekdays.isEmpty && scheduleLedger.hasAnyExecution(for: rule.id) {
+                    settings.extra.schedule[idx].isOn = false
+                    disabledAnyOneTime = true
+                }
+            }
+            if disabledAnyOneTime {
+                try? settingsStore.save(settings)
+            }
         }
         if helperError != status.lastHardwareError {
             helperError = status.lastHardwareError
@@ -488,10 +622,29 @@ final class AppViewModel: ObservableObject {
 
     /// nil hours keep the Mac awake until the user stops it.
     func startAwakeSession(hours: Int?) {
+        startAwakeSession(minutes: hours.map { $0 * 60 })
+    }
+
+    /// nil minutes keep the Mac awake until the user stops it.
+    func startAwakeSession(minutes: Int?, keepDisplayAwake: Bool? = nil) {
         sessionNotice = nil
+        let keepDisplay = keepDisplayAwake ?? (settings.agentAwake.sessionKeepDisplayAwake ?? false)
         settings.agentAwake.session = AwakeSession(
-            until: hours.map { Date().addingTimeInterval(Double($0) * 3600) },
-            includesLid: true
+            until: minutes.map { Date().addingTimeInterval(Double(max(1, $0)) * 60) },
+            includesLid: true,
+            keepDisplayAwake: keepDisplay ? true : nil
+        )
+        persistAndSyncSettings()
+    }
+
+    func startAwakeSession(untilHour: Int, minute: Int, keepDisplayAwake: Bool? = nil) {
+        sessionNotice = nil
+        let keepDisplay = keepDisplayAwake ?? (settings.agentAwake.sessionKeepDisplayAwake ?? false)
+        let target = AwakeSession.nextDate(hour: untilHour, minute: minute)
+        settings.agentAwake.session = AwakeSession(
+            until: target,
+            includesLid: true,
+            keepDisplayAwake: keepDisplay ? true : nil
         )
         persistAndSyncSettings()
     }
@@ -662,7 +815,14 @@ final class AppViewModel: ObservableObject {
         )
         if isCPUAwakeActive != cpuActive { isCPUAwakeActive = cpuActive }
 
-        let customAwakeActive = !matchedApps.isEmpty || cpuActive
+        let audioActive = settings.extra.awakeOnActiveAudio && !AppThrottleController.audioActivePIDs().isEmpty
+        if isAudioAwakeActive != audioActive { isAudioAwakeActive = audioActive }
+
+        let topology = SystemHooks.displayTopology
+        let displayTriggerActive = settings.extra.awakeOnExternalDisplay && topology.hasExternal
+        if isDisplayAwakeTriggerActive != displayTriggerActive { isDisplayAwakeTriggerActive = displayTriggerActive }
+
+        let customAwakeActive = !matchedApps.isEmpty || cpuActive || audioActive || displayTriggerActive
         let paused = (workingAgents.isEmpty && !customAwakeActive) ? nil : block.map { l.agentPausedReason($0) }
         let notice = paused ?? sessionNotice
         if awakeNotice != notice { awakeNotice = notice }
@@ -673,11 +833,14 @@ final class AppViewModel: ObservableObject {
         let safeForWake = block != .overheated
         let holdLidForDischarge = keepAwakeForDischarge && settings.extra.allowsClamshellDischarge && block == nil
         let holdLidForAgents = (!workingAgents.isEmpty || customAwakeActive) && settings.extra.agentAwakeCoversLid && block == nil
+        let lidClosedNoExt = SystemHooks.isLidClosed && !topology.hasExternal
         let status = awakeGuard.tick(
             settings: settings.agentAwake,
             workingAgents: block == nil ? workingAgents : [],
             forceAwake: (isCalibrating && safeForWake) || ((keepAwakeForDischarge || isFilling || customAwakeActive) && block == nil),
-            holdLid: holdLidForDischarge || holdLidForAgents
+            holdLid: holdLidForDischarge || holdLidForAgents,
+            keepDisplayAwake: settings.agentAwake.session?.keepsDisplayAwake == true,
+            isLidClosedWithoutExternalDisplay: lidClosedNoExt
         )
         if awakeStatus != status { awakeStatus = status }
         systemHooks.checkLidState()
@@ -765,7 +928,8 @@ final class AppViewModel: ObservableObject {
     }
 
     func startTopUp(target: Int) {
-        let clamped = max(55, min(100, target))
+        let minTarget = usesNativeLimit ? NativeChargeLimitClient.supportedRange.lowerBound : 50
+        let clamped = max(minTarget, min(100, target))
         clearPresetUndo()
         if usesNativeLimit {
             guard limitOptions.contains(clamped) else { return askForHelper() }
@@ -776,6 +940,13 @@ final class AppViewModel: ObservableObject {
         }
         guard helperConnected else { return askForHelper() }
         sendHelperCommand(clamped == 100 ? .startTopUp : .startTopUpTarget(clamped))
+    }
+
+    func chargeToCurrentLimitNow() {
+        guard helperConnected else { return askForHelper() }
+        let upper = settings.effectivePolicy.upperLimit
+        guard snapshot.percentage < upper else { return }
+        startTopUp(target: upper)
     }
 
     func toggleCalibration() {
@@ -976,6 +1147,7 @@ final class AppViewModel: ObservableObject {
             hasExternalDisplay: SystemHooks.displayTopology.hasExternal,
             externalConnected: snapshot.externalConnected,
             adapterWatts: snapshot.adapterWatts,
+            networkFingerprint: currentNetwork?.fingerprint,
             date: Date()
         )
         let matched = ContextProfileEngine.matchingRule(in: rules, context: ctx)
@@ -1160,23 +1332,41 @@ final class AppViewModel: ObservableObject {
 
     private func runSchedule() {
         let now = Date()
-        let due = settings.extra.schedule.filter { $0.isDue(since: lastScheduleCheck, now: now) }
-        lastScheduleCheck = now
-        guard !due.isEmpty else { return }
+        let since = scheduleLedger.lastCheckedAt ?? now.addingTimeInterval(-ScheduleRule.grace)
+        scheduleLedger.lastCheckedAt = now
+        var duePairs: [(rule: ScheduleRule, fireDate: Date, key: String)] = []
+        for rule in settings.extra.schedule where rule.isOn {
+            guard let fire = rule.dueFireDate(since: since, now: now) else { continue }
+            let key = ScheduleExecutionLedger.key(ruleID: rule.id, scheduledAt: fire)
+            if scheduleLedger.contains(key) { continue }
+            if rule.weekdays.isEmpty && scheduleLedger.hasAnyExecution(for: rule.id) { continue }
+            duePairs.append((rule, fire, key))
+        }
+        guard !duePairs.isEmpty else {
+            if now.timeIntervalSince(lastScheduleLedgerSave) >= 60 {
+                try? scheduleLedgerStore.save(scheduleLedger)
+                lastScheduleLedgerSave = now
+            }
+            return
+        }
         saveSettings { settings in
-            for rule in due where rule.weekdays.isEmpty {
-                guard let index = settings.extra.schedule.firstIndex(where: { $0.id == rule.id }) else { continue }
+            for item in duePairs where item.rule.weekdays.isEmpty {
+                guard let index = settings.extra.schedule.firstIndex(where: { $0.id == item.rule.id }) else { continue }
                 settings.extra.schedule[index].isOn = false
             }
         }
-        for rule in due {
+        for item in duePairs {
+            let rule = item.rule
             if (rule.action.needsHelper && !helperConnected)
                 || (rule.action.needsChargeControl && !canControlCharging) {
                 continue
             }
+            scheduleLedger.record(key: item.key, at: now)
             perform(rule.action)
             notify(.schedule, detail: l.actionTitle(rule.action))
         }
+        try? scheduleLedgerStore.save(scheduleLedger)
+        lastScheduleLedgerSave = now
     }
 
     // MARK: - Alerts
@@ -1200,15 +1390,18 @@ final class AppViewModel: ObservableObject {
     private func notify(_ kind: AlertKind, detail: String? = nil) {
         guard settings.extra.alerts.contains(kind) else { return }
         let tempStr = formatTemperature(snapshot.temperatureC, decimals: kind == .hot ? 0 : 1)
-        let text = l.notificationBody(
-            kind,
-            percentage: snapshot.percentage,
-            tempStr: tempStr,
-            calDays: settings.effectivePolicy.calibrationIntervalDays,
-            upperLimit: settings.effectivePolicy.upperLimit,
-            detail: detail
-        )
-        notifier.send(title: l.alertTitle(kind), body: text)
+        let title = (kind == .thermalPaused && isColdPaused) ? l.coldGuardAlertTitle : l.alertTitle(kind)
+        let text = (kind == .thermalPaused && isColdPaused)
+            ? l.coldGuardAlertBody(tempStr)
+            : l.notificationBody(
+                kind,
+                percentage: snapshot.percentage,
+                tempStr: tempStr,
+                calDays: settings.effectivePolicy.calibrationIntervalDays,
+                upperLimit: settings.effectivePolicy.upperLimit,
+                detail: detail
+            )
+        notifier.send(title: title, body: text)
     }
 
     func toggleLaunchAtLogin(_ enabled: Bool) {
@@ -1283,10 +1476,14 @@ final class AppViewModel: ObservableObject {
     /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
     /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
+        batteryEvents.stop()
+        pathMonitor.cancel()
         appThrottleController.prepareForTermination()
         hotkeys.unregisterAll()
         systemHooks.stop()
         awakeGuard.stop()
+        scheduleLedger.lastCheckedAt = Date()
+        try? scheduleLedgerStore.save(scheduleLedger)
         if historyDirty {
             try? history.save(to: historyURL)
             historyDirty = false

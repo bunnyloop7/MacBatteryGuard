@@ -172,6 +172,18 @@ struct AutomationTab: View {
                             ))
                         }
                     }
+                    if let net = vm.currentNetwork {
+                        let targetLimit = vm.helperConnected ? 60 : 80
+                        Button(l.tplCurrentNetwork(targetLimit)) {
+                            addContextProfileTemplate(ContextProfileRule(
+                                name: l.tplCurrentNetwork(targetLimit),
+                                networkFingerprint: net.fingerprint,
+                                networkLabel: net.shortTag,
+                                upperLimit: targetLimit,
+                                sailingLower: vm.helperConnected ? targetLimit - 10 : nil
+                            ))
+                        }
+                    }
                     Button(l.tplNightWindow80) {
                         addContextProfileTemplate(ContextProfileRule(
                             name: l.tplNightWindow80,
@@ -236,6 +248,7 @@ struct AutomationTab: View {
         }()
         let hasAdapterFilter = profileDraft.minAdapterWatts != nil || profileDraft.maxAdapterWatts != nil
         let hasTimeFilter = profileDraft.timeWindow != nil
+        let hasNetworkFilter = profileDraft.networkFingerprint != nil
         let dayNames = l.dayNames
         return VStack(alignment: .leading, spacing: 8) {
             TextField(l.profileNameLabel, text: Binding(
@@ -321,6 +334,59 @@ struct AutomationTab: View {
                         .controlSize(.small)
                     }
                 }
+            }
+
+            Toggle(l.profileNetworkFilter, isOn: Binding(
+                get: { hasNetworkFilter },
+                set: { on in
+                    if on {
+                        if let net = vm.currentNetwork {
+                            profileDraft.networkFingerprint = net.fingerprint
+                            if (profileDraft.networkLabel ?? "").isEmpty {
+                                profileDraft.networkLabel = net.shortTag
+                            }
+                        } else {
+                            vm.refreshNetworkFingerprint()
+                        }
+                    } else {
+                        profileDraft.networkFingerprint = nil
+                        profileDraft.networkLabel = nil
+                    }
+                }
+            ))
+            .help(l.helpProfileNetwork)
+            if hasNetworkFilter || vm.currentNetwork != nil {
+                if hasNetworkFilter {
+                    HStack(spacing: 6) {
+                        TextField(l.profileNetworkLabelPlaceholder, text: Binding(
+                            get: { profileDraft.networkLabel ?? "" },
+                            set: { profileDraft.networkLabel = $0 }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        if let net = vm.currentNetwork {
+                            Button(l.useCurrentNetwork) {
+                                profileDraft.networkFingerprint = net.fingerprint
+                                if (profileDraft.networkLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    profileDraft.networkLabel = net.shortTag
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    if let fp = profileDraft.networkFingerprint {
+                        Note(l.profileNetworkMatchedHint(String(fp.suffix(6))))
+                    }
+                } else if let net = vm.currentNetwork {
+                    Button(l.bindCurrentNetwork(net.shortTag)) {
+                        profileDraft.networkFingerprint = net.fingerprint
+                        profileDraft.networkLabel = net.shortTag
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            } else {
+                Note(l.profileNetworkUnavailable)
             }
 
             Divider()
@@ -510,6 +576,10 @@ struct AutomationTab: View {
         }
         if let tw = rule.timeWindow {
             conds.append(String(format: "%02d:%02d–%02d:%02d", tw.startHour, tw.startMinute, tw.endHour, tw.endMinute))
+        }
+        if let fp = rule.networkFingerprint {
+            let label = rule.networkLabel?.isEmpty == false ? rule.networkLabel! : "#\(fp.suffix(6))"
+            conds.append("Wi-Fi \(label)")
         }
         var targets: [String] = ["\(rule.upperLimit)%"]
         if let lo = rule.sailingLower { targets.append("Sailing \(lo)%") }

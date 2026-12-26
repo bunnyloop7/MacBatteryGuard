@@ -21,7 +21,8 @@ let package = Package(
             dependencies: ["CSMC"],
             linkerSettings: [
                 .linkedFramework("IOKit"),
-                .linkedFramework("Foundation")
+                .linkedFramework("Foundation"),
+                .linkedFramework("SystemConfiguration")
             ]
         ),
         .executableTarget(

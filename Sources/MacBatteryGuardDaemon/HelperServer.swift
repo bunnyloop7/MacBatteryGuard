@@ -91,6 +91,7 @@ func runHelperServer() -> Never {
     timer.setEventHandler { controller.tick() }
     timer.resume()
     controller.watchSleep(on: queue)
+    controller.startEventMonitoring(on: queue)
     fputs("macbatteryguardd v\(daemonVersion) listening on \(path) (uid=\(geteuid()))\n", stderr)
 
     withExtendedLifetime((sources, timer)) { () -> Never in

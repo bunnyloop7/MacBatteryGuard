@@ -90,7 +90,11 @@ case .success(.probe):
         let snap = try telemetry.readSnapshot()
         let fwLimit = smc.readFirmwareChargeLimit()
         let conflicts = ConflictDetector.detectRunningConflicts()
-        let enforced = PowerdChargePolicy.enforcedLimit()
+        let enforced = PowerdChargePolicy.readEnforcedLimit()
+        let pmsetLive = PowerdChargePolicy.livePmsetReading()
+        let bootUUID = PowerdChargePolicy.currentBootSessionUUID()
+        let fullOverride = PowerdChargePolicy.isFullChargeOverrideActive()
+        let netInfo = NetworkContextReader().currentFingerprint()
 
         print("=== MacBatteryGuard Hardware Probe (Read-Only) ===")
         print("SMC Struct Size : \(MemoryLayout<SMCKeyData>.size) bytes (expected: 80)")
@@ -107,8 +111,14 @@ case .success(.probe):
         } else {
             print("macOS Limit     : not available")
         }
-        if let enforced {
-            print("powerd Policy   : soclimit=\(enforced)%")
+        if let limitVal = enforced.limit {
+            print("powerd Policy   : soclimit=\(limitVal)% (pmset=\(pmsetLive), boot=\(bootUUID != nil ? "verified" : "n/a"))")
+        } else {
+            print("powerd Policy   : \(enforced) (pmset=\(pmsetLive))")
+        }
+        print("Full Override   : \(fullOverride ? "active" : "inactive")")
+        if let netInfo {
+            print("Network Profile : \(netInfo.shortTag)")
         }
         if let reason = snap.parsedNotChargingReason {
             print(String(format: "CHNC Reason     : 0x%016llx (holdsChargeBack=%@)", reason.rawValue, reason.holdsChargeBack ? "true" : "false"))

@@ -52,6 +52,8 @@ struct BatteryTab: View {
     private let draftSailingState = State(initialValue: Double?.none)
     private let draftPauseCState = State(initialValue: Double?.none)
     private let draftResumeCState = State(initialValue: Double?.none)
+    private let draftColdPauseCState = State(initialValue: Double?.none)
+    private let draftColdResumeCState = State(initialValue: Double?.none)
     private let isDraggingSliderState = State(initialValue: false)
 
     private var powerWindow: PowerWindow {
@@ -130,9 +132,17 @@ struct BatteryTab: View {
 
     private var topUpControls: some View {
         let l = vm.l
-        let targetOptions: [Int] = vm.usesNativeLimit
-            ? [80, 90, 100].filter { $0 > (vm.nativeLimit?.effectiveLimit ?? 80) && vm.limitOptions.contains($0) }
-            : [80, 90, 100]
+        let upperLimit = vm.settings.effectivePolicy.upperLimit
+        let targetOptions: [Int] = {
+            if vm.usesNativeLimit {
+                return [80, 90, 100].filter { $0 > (vm.nativeLimit?.effectiveLimit ?? 80) && vm.limitOptions.contains($0) }
+            }
+            var opts = [80, 90, 100]
+            if upperLimit < 100 && vm.snapshot.percentage < upperLimit && !opts.contains(upperLimit) {
+                opts.insert(upperLimit, at: 0)
+            }
+            return opts.sorted()
+        }()
         return HStack(spacing: 4) {
             Button {
                 vm.toggleTopUp()
@@ -179,7 +189,20 @@ struct BatteryTab: View {
         let levels = stride(from: 90, through: vm.capabilities?.holdFloor ?? 20, by: -10)
             .filter { $0 < vm.snapshot.percentage }
         let canDrainToLimit = vm.snapshot.percentage > limit && limit >= 20
+        let canChargeToLimitNow = phase == .sailingResting && vm.snapshot.percentage < limit && !isCalibrating
         return VStack(spacing: 6) {
+            if canChargeToLimitNow {
+                Button {
+                    vm.chargeToCurrentLimitNow()
+                } label: {
+                    Label(l.chargeToLimitNow(limit), systemImage: "bolt.batteryblock.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
+                .help(l.helpChargeToLimitNow(limit))
+            }
             topUpControls
             HStack(spacing: 6) {
                 Button {
@@ -468,6 +491,65 @@ struct BatteryTab: View {
                     }
                 )
             }
+
+            Toggle(l.coldGuardToggle, isOn: vm.binding(\.extra.coldGuardEnabled))
+                .help(l.helpColdGuard)
+            if settings.extra.coldGuardEnabled {
+                let shownColdPause = draftColdPauseCState.wrappedValue ?? settings.extra.coldPauseC
+                let shownColdResume = draftColdResumeCState.wrappedValue ?? settings.extra.coldResumeC
+                row(l.coldPauseLabel, vm.formatTemperature(shownColdPause, decimals: 0))
+                    .help(l.helpColdPause)
+                Slider(
+                    value: Binding(
+                        get: { draftColdPauseCState.wrappedValue ?? settings.extra.coldPauseC },
+                        set: { value in
+                            if isDraggingSliderState.wrappedValue {
+                                draftColdPauseCState.wrappedValue = value
+                            } else {
+                                draftColdPauseCState.wrappedValue = nil
+                                vm.settings.extra.coldPauseC = value
+                                vm.settings.extra.coldResumeC = max(vm.settings.extra.coldResumeC, min(18, value + 1))
+                                vm.persistAndSyncSettings()
+                            }
+                        }
+                    ),
+                    in: 0...12, step: 1,
+                    onEditingChanged: { editing in
+                        isDraggingSliderState.wrappedValue = editing
+                        if !editing, let picked = draftColdPauseCState.wrappedValue {
+                            draftColdPauseCState.wrappedValue = nil
+                            vm.settings.extra.coldPauseC = picked
+                            vm.settings.extra.coldResumeC = max(vm.settings.extra.coldResumeC, min(18, picked + 1))
+                            vm.persistAndSyncSettings()
+                        }
+                    }
+                )
+                row(l.coldResumeLabel, vm.formatTemperature(shownColdResume, decimals: 0))
+                    .help(l.helpColdResume)
+                Slider(
+                    value: Binding(
+                        get: { draftColdResumeCState.wrappedValue ?? settings.extra.coldResumeC },
+                        set: { value in
+                            if isDraggingSliderState.wrappedValue {
+                                draftColdResumeCState.wrappedValue = value
+                            } else {
+                                draftColdResumeCState.wrappedValue = nil
+                                vm.settings.extra.coldResumeC = value
+                                vm.persistAndSyncSettings()
+                            }
+                        }
+                    ),
+                    in: min(17, settings.extra.coldPauseC + 1)...18, step: 1,
+                    onEditingChanged: { editing in
+                        isDraggingSliderState.wrappedValue = editing
+                        if !editing, let picked = draftColdResumeCState.wrappedValue {
+                            draftColdResumeCState.wrappedValue = nil
+                            vm.settings.extra.coldResumeC = picked
+                            vm.persistAndSyncSettings()
+                        }
+                    }
+                )
+            }
         }
         .font(.caption)
     }
@@ -722,6 +804,27 @@ struct BatteryTab: View {
                 .chartYScale(domain: minH...100.0)
                 .frame(height: 84)
             }
+
+            let analysis = vm.healthAnalysis
+            VStack(alignment: .leading, spacing: 3) {
+                if let loss = analysis.healthLossPer100Cycles {
+                    row(l.healthWearPer100Cycles, String(format: "-%.1f%%", loss))
+                }
+                if let monthly = analysis.healthChangePerMonth {
+                    row(l.healthMonthlyTrend, String(format: "%+.2f%%/mo", monthly))
+                }
+                if let remCycles = analysis.estimatedRemainingCyclesTo80 {
+                    row(l.healthEstCyclesTo80, l.cyclesCount(remCycles))
+                }
+                if let drift = analysis.bmsGaugeDriftPercent {
+                    row(l.healthBmsDrift, String(format: "%+.1f%%", drift))
+                }
+                if analysis.recommendsCalibrationForDrift {
+                    Note(l.healthDriftCalibrationHint)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.top, 2)
         }
     }
 
@@ -872,6 +975,15 @@ struct BatteryTab: View {
                 if let minV = snapshot.lifetimeMinVoltageV, let maxV = snapshot.lifetimeMaxVoltageV {
                     row(l.rowPackVoltage, String(format: "%.2fV – %.2fV", minV, maxV))
                         .help(l.helpPackVoltage)
+                }
+                let analysis = vm.healthAnalysis
+                if let fullWh = analysis.fullCapacityWh, let designWh = analysis.designCapacityWh {
+                    row(l.rowEnergyCapacity, String(format: "%.1f / %.1f Wh", fullWh, designWh))
+                }
+                if stats.maxChargePowerW != nil || stats.maxDischargePowerW != nil {
+                    let peakIn = stats.maxChargePowerW.map { String(format: "+%.1fW", $0) } ?? "--"
+                    let peakOut = stats.maxDischargePowerW.map { String(format: "-%.1fW", $0) } ?? "--"
+                    row(l.rowPeakPower, "\(peakIn) / \(peakOut)")
                 }
                 row(l.rowLastFull, vm.history.lastFullCharge.map { l.formatDateTime($0) } ?? l.noRecord)
                 if let date = vm.settings.lastCalibrationDate, vm.helperConnected {

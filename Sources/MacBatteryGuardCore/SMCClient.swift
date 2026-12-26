@@ -507,7 +507,7 @@ public final class SMCClient: SMCControlling, @unchecked Sendable {
             } else {
                 temp = nil
             }
-            if let temp, temp > 0.0 && temp < 95.0 {
+            if let temp, temp > -40.0 && temp < 95.0 {
                 readings.append(temp)
             }
         }

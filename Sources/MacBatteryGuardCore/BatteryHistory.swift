@@ -36,7 +36,7 @@ public struct LifetimeStats: Codable, Sendable, Equatable {
 
     public mutating func observe(_ snapshot: BatterySnapshot, at now: Date) {
         if firstRecordedDate == nil { firstRecordedDate = now }
-        if snapshot.temperatureC > 0 && snapshot.temperatureC < 95 {
+        if snapshot.isTemperatureValid {
             minTemperatureC = minTemperatureC.map { min($0, snapshot.temperatureC) } ?? snapshot.temperatureC
             maxTemperatureC = maxTemperatureC.map { max($0, snapshot.temperatureC) } ?? snapshot.temperatureC
         }
@@ -101,6 +101,150 @@ public struct PowerRollingAverage: Sendable {
         let remainingWh = (Double(snapshot.percentage) / 100.0) * (Double(snapshot.maxCapacityMAh) / 1000.0) * snapshot.voltageV
         let mins = Int((remainingWh / average * 60.0).rounded())
         return (1..<6000).contains(mins) ? mins : nil
+    }
+
+    /// Estimates minutes to charge up to `targetLimit` using smoothed charging wattage (with mild CV taper >80%).
+    public func estimatedMinutesToReachLimit(
+        snapshot: BatterySnapshot,
+        targetLimit: Int,
+        minutes: Int = 5,
+        now: Date = Date()
+    ) -> Int? {
+        guard snapshot.externalConnected, snapshot.isCharging,
+              snapshot.percentage < targetLimit,
+              snapshot.maxCapacityMAh > 0, snapshot.voltageV > 0 else {
+            return nil
+        }
+        let cutoff = now.addingTimeInterval(-Double(minutes) * 60)
+        let recentCharge = points.reversed()
+            .prefix { !$0.onBattery && $0.batteryPowerW > 0.8 }
+            .filter { $0.date >= cutoff && $0.date <= now }
+        let avgChargeW: Double
+        if !recentCharge.isEmpty {
+            avgChargeW = recentCharge.reduce(0.0) { $0 + $1.batteryPowerW } / Double(recentCharge.count)
+        } else if snapshot.powerW > 0.8 {
+            avgChargeW = snapshot.powerW
+        } else {
+            return snapshot.minutesToReach(targetLimit)
+        }
+        guard avgChargeW > 0.8 else { return snapshot.minutesToReach(targetLimit) }
+        if targetLimit >= 100, let nativeFull = snapshot.minutesToFull {
+            return nativeFull
+        }
+        let fullWh = (Double(snapshot.maxCapacityMAh) / 1000.0) * snapshot.voltageV
+        let lowSpan = max(0, min(targetLimit, 80) - snapshot.percentage)
+        let midSpan = max(0, min(targetLimit, 90) - max(snapshot.percentage, 80))
+        let highSpan = max(0, targetLimit - max(snapshot.percentage, 90))
+        let effectivePct = Double(lowSpan) + Double(midSpan) * 1.35 + Double(highSpan) * 1.75
+        let neededWh = (effectivePct / 100.0) * fullWh
+        let mins = Int((neededWh / avgChargeW * 60.0).rounded(.up))
+        return (1..<6000).contains(mins) ? mins : snapshot.minutesToReach(targetLimit)
+    }
+
+    /// Estimates minutes to discharge down to `targetPercent` (for plugged-in discharge or calibration).
+    public func estimatedMinutesToDischarge(
+        snapshot: BatterySnapshot,
+        targetPercent: Int,
+        minutes: Int = 5,
+        now: Date = Date()
+    ) -> Int? {
+        guard snapshot.percentage > targetPercent,
+              snapshot.maxCapacityMAh > 0, snapshot.voltageV > 0 else {
+            return nil
+        }
+        let cutoff = now.addingTimeInterval(-Double(minutes) * 60)
+        let recentDrain = points.reversed()
+            .prefix { $0.batteryPowerW < -0.5 }
+            .filter { $0.date >= cutoff && $0.date <= now }
+        let avgDrainW: Double
+        if !recentDrain.isEmpty {
+            avgDrainW = recentDrain.reduce(0.0) { $0 - $1.batteryPowerW } / Double(recentDrain.count)
+        } else if snapshot.powerW < -0.5 {
+            avgDrainW = -snapshot.powerW
+        } else {
+            return nil
+        }
+        guard avgDrainW > 0.5 else { return nil }
+        let deltaWh = (Double(snapshot.percentage - targetPercent) / 100.0)
+            * (Double(snapshot.maxCapacityMAh) / 1000.0) * snapshot.voltageV
+        let mins = Int((deltaWh / avgDrainW * 60.0).rounded(.up))
+        return (1..<6000).contains(mins) ? mins : nil
+    }
+}
+
+/// Deterministic long-term battery health analysis derived from daily health records and live telemetry.
+public struct BatteryHealthAnalysis: Sendable, Equatable {
+    public let daysTracked: Int
+    public let healthChangePerMonth: Double?
+    public let healthLossPer100Cycles: Double?
+    public let estimatedRemainingCyclesTo80: Int?
+    public let bmsGaugeDriftPercent: Double?
+    public let recommendsCalibrationForDrift: Bool
+    public let maxChargePowerW: Double?
+    public let maxDischargePowerW: Double?
+    public let fullCapacityWh: Double?
+    public let designCapacityWh: Double?
+
+    public static let driftCalibrationThreshold = 3.0
+
+    public static func analyze(history: BatteryHistory, current: BatterySnapshot) -> BatteryHealthAnalysis {
+        let records = history.healthRecords.sorted { $0.date < $1.date }
+        let daysTracked = records.count
+
+        var changePerMonth: Double?
+        if let first = records.first, let last = records.last {
+            let spanDays = last.date.timeIntervalSince(first.date) / 86_400.0
+            if spanDays >= 14.0 {
+                let rawRate = (last.healthPercent - first.healthPercent) / (spanDays / 30.0)
+                changePerMonth = (rawRate * 100.0).rounded() / 100.0
+            }
+        }
+
+        var lossPer100: Double?
+        if let first = records.first, let last = records.last, last.cycleCount - first.cycleCount >= 5 {
+            let loss = first.healthPercent - last.healthPercent
+            if loss > 0.05 {
+                let per100 = (loss / Double(last.cycleCount - first.cycleCount)) * 100.0
+                lossPer100 = (per100 * 10.0).rounded() / 10.0
+            }
+        } else if current.cycleCount >= 10 && current.healthPercent < 99.5 && current.healthPercent > 0 {
+            let per100 = ((100.0 - current.healthPercent) / Double(current.cycleCount)) * 100.0
+            lossPer100 = (per100 * 10.0).rounded() / 10.0
+        }
+
+        var remainingTo80: Int?
+        if current.healthPercent > 80.0, let rate = lossPer100, rate >= 0.2 {
+            let needed = Int(((current.healthPercent - 80.0) / rate * 100.0).rounded())
+            if (1...5000).contains(needed) {
+                remainingTo80 = needed
+            }
+        }
+
+        let drift: Double? = current.rawHealthPercent.map { raw in
+            ((raw - current.healthPercent) * 10.0).rounded() / 10.0
+        }
+        let recommendsDriftCal = drift.map { abs($0) >= Self.driftCalibrationThreshold } ?? false
+
+        let nominalV = current.voltageV > 5.0 ? current.voltageV : 11.4
+        let fullWh = current.maxCapacityMAh > 0
+            ? ((Double(current.maxCapacityMAh) / 1000.0 * nominalV) * 10.0).rounded() / 10.0
+            : nil
+        let designWh = current.designCapacityMAh > 0
+            ? ((Double(current.designCapacityMAh) / 1000.0 * nominalV) * 10.0).rounded() / 10.0
+            : nil
+
+        return BatteryHealthAnalysis(
+            daysTracked: daysTracked,
+            healthChangePerMonth: changePerMonth,
+            healthLossPer100Cycles: lossPer100,
+            estimatedRemainingCyclesTo80: remainingTo80,
+            bmsGaugeDriftPercent: drift,
+            recommendsCalibrationForDrift: recommendsDriftCal,
+            maxChargePowerW: history.stats.maxChargePowerW,
+            maxDischargePowerW: history.stats.maxDischargePowerW,
+            fullCapacityWh: fullWh,
+            designCapacityWh: designWh
+        )
     }
 }
 

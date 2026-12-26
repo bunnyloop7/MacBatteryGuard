@@ -18,16 +18,35 @@ public struct AwakeSession: Codable, Sendable, Equatable {
     /// nil keeps the Mac awake until the user stops it.
     public var until: Date?
     public var includesLid: Bool
+    /// When true, also prevents display sleep (`caffeinate -d`) while the lid is open or on an external display.
+    public var keepDisplayAwake: Bool?
 
     public static let hourRange = 1...12
 
-    public init(until: Date? = nil, includesLid: Bool = true) {
+    public init(until: Date? = nil, includesLid: Bool = true, keepDisplayAwake: Bool? = nil) {
         self.until = until
         self.includesLid = includesLid
+        self.keepDisplayAwake = keepDisplayAwake
     }
+
+    public var keepsDisplayAwake: Bool { keepDisplayAwake ?? false }
 
     public func isExpired(at now: Date) -> Bool {
         until.map { now >= $0 } ?? false
+    }
+
+    /// Computes the next wall-clock occurrence of `hour:minute` strictly after `now` (today or tomorrow).
+    public static func nextDate(hour: Int, minute: Int, after now: Date = Date(), calendar: Calendar = .current) -> Date {
+        let clampedH = max(0, min(23, hour))
+        let clampedM = max(0, min(59, minute))
+        if let next = calendar.nextDate(
+            after: now,
+            matching: DateComponents(hour: clampedH, minute: clampedM, second: 0),
+            matchingPolicy: .nextTime
+        ) {
+            return next
+        }
+        return now.addingTimeInterval(3600)
     }
 }
 
@@ -49,6 +68,8 @@ public struct AgentAwakeSettings: Codable, Sendable, Equatable {
     public var sessionHours: Int?
     /// Whether the next session also covers a closed lid.
     public var coversLid: Bool?
+    /// Whether the next manual session also prevents display dimming (`caffeinate -d`).
+    public var sessionKeepDisplayAwake: Bool?
     /// Battery level that lets the Mac sleep again. 0 turns it off.
     public var lowBatteryStop: Int?
     public var stopsOnBattery: Bool?
@@ -347,6 +368,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         ex.awakeWatchedAppBundleIDs = Self.dedupeBundleIDs(ex.awakeWatchedAppBundleIDs)
         ex.awakeCPUThresholdPercent = ex.awakeCPUThresholdPercent <= 0 ? 0 : max(20, min(80, ex.awakeCPUThresholdPercent))
         ex.awakeCPUSustainSeconds = max(5, min(300, ex.awakeCPUSustainSeconds))
+        ex.highEnergyAlertWatts = max(15.0, min(60.0, ex.highEnergyAlertWatts))
+        ex.coldPauseC = max(0.0, min(12.0, ex.coldPauseC))
+        ex.coldResumeC = max(ex.coldPauseC + 1.0, min(18.0, ex.coldResumeC))
         ex.contextProfiles = ex.contextProfiles.map { rule in
             var copy = rule
             copy.sanitize()

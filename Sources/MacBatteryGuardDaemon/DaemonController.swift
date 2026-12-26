@@ -13,6 +13,9 @@ final class DaemonController: @unchecked Sendable {
     private let telemetry: BatteryTelemetryReader
     private let settingsStore: SettingsStore
     private let calibrationStore: CalibrationStateStore
+    private let scheduleLedgerStore: ScheduleLedgerStore
+    private let sleepAssertion = DaemonSleepAssertion()
+    private let eventMonitor = BatteryEventMonitor(label: "com.bunnyloop7.macbatteryguardd.events")
     private var settings: AppSettings
     private var engine: BatteryPolicyEngine
     private var keeper = ChargeLimitKeeper()
@@ -20,6 +23,7 @@ final class DaemonController: @unchecked Sendable {
     private var nudgeMonitor = ChargeResumeNudgeMonitor()
     private var sleepCoordinator = SleepPowerCoordinator()
     private var powerModeTracker = PowerModeOwnershipTracker()
+    private var scheduleLedger: ScheduleExecutionLedger
     private var capabilities: SMCCapabilities
     private var lastSnapshot: BatterySnapshot?
     private var lastDecision: PolicyDecision?
@@ -33,21 +37,29 @@ final class DaemonController: @unchecked Sendable {
     /// Set when the app handed charging back to macOS, until it asks for something again.
     private var isSuspended = false
     private var lastAppContact = Date()
+    private var lastWakeAt: Date = .distantPast
     private var conflicts: (names: [String], date: Date) = ([], .distantPast)
     private var lastPersistedCal: (stage: CalibrationStage, paused: Bool)?
-    private var calibrationSnapshot: (mode: BatteryControlMode, upperLimit: Int)?
+    private var calibrationSnapshot: (mode: BatteryControlMode, upperLimit: Int, sailingEnabled: Bool, sailingLower: Int)?
     private var settingsRevision = 0
     private let daemonEpoch = UUID().uuidString
 
     /// The app asks for the status every few seconds, so a silence this long means it is closed.
     private static let appSilence: TimeInterval = 120
+    /// Grace period after system wake before the daemon treats the GUI app as closed for schedules.
+    private static let postWakeScheduleGrace: TimeInterval = 30
 
     init() {
         self.telemetry = BatteryTelemetryReader(smc: smc)
         self.settingsStore = SettingsStore(fileURL: URL(fileURLWithPath: HelperConstants.daemonSettingsPath))
         self.calibrationStore = CalibrationStateStore()
+        self.scheduleLedgerStore = ScheduleLedgerStore(fileURL: URL(fileURLWithPath: ScheduleLedgerStore.daemonDefaultPath))
         let loaded = settingsStore.load()
         self.settings = loaded
+        self.scheduleLedger = scheduleLedgerStore.load()
+        if self.scheduleLedger.lastCheckedAt == nil {
+            self.scheduleLedger.lastCheckedAt = Date()
+        }
         self.engine = BatteryPolicyEngine(lastCalibrationDate: loaded.lastCalibrationDate)
         self.powerCapabilities = PowerModeCapabilities.detect()
         self.lastPowerModeState = PowerModeState.current()
@@ -55,10 +67,14 @@ final class DaemonController: @unchecked Sendable {
             chargeBackend: .unsupported, adapterBackend: .unsupported, supportsMagSafeLED: false, probedKeys: []
         )
         if let savedCal = calibrationStore.load() {
-            calibrationSnapshot = (savedCal.snapshotMode, savedCal.snapshotUpperLimit)
+            let snapSailingEnabled = savedCal.snapshotSailingEnabled ?? settings.manualSailingEnabled
+            let snapSailingLower = savedCal.snapshotSailingLower ?? settings.manualSailingLower
+            calibrationSnapshot = (savedCal.snapshotMode, savedCal.snapshotUpperLimit, snapSailingEnabled, snapSailingLower)
             if settings.effectivePolicy.upperLimit >= 100 && savedCal.snapshotUpperLimit < 100 {
                 settings.mode = savedCal.snapshotMode
                 settings.manualUpperLimit = savedCal.snapshotUpperLimit
+                settings.manualSailingEnabled = snapSailingEnabled
+                settings.manualSailingLower = snapSailingLower
                 settings.sanitize()
                 try? settingsStore.save(settings)
             }
@@ -68,12 +84,22 @@ final class DaemonController: @unchecked Sendable {
                 startedAt: savedCal.startedAt,
                 isPaused: true,
                 snapshotMode: savedCal.snapshotMode,
-                snapshotUpperLimit: savedCal.snapshotUpperLimit
+                snapshotUpperLimit: savedCal.snapshotUpperLimit,
+                snapshotSailingEnabled: snapSailingEnabled,
+                snapshotSailingLower: snapSailingLower
             )
             try? calibrationStore.save(pausedState)
             lastPersistedCal = (savedCal.stage, true)
         }
         probeLocked()
+    }
+
+    func startEventMonitoring(on queue: DispatchQueue) {
+        eventMonitor.start { [weak self] in
+            queue.async { [weak self] in
+                self?.tick()
+            }
+        }
     }
 
     private func probeLocked() {
@@ -98,19 +124,34 @@ final class DaemonController: @unchecked Sendable {
 
         let previousCalibration = engine.lastCalibrationCompletedDate
         let observedLimit = capabilities.chargeBackend == .macOSLimit ? (try? limit.read())?.effectiveLimit : nil
+        let fullChargeOverride = capabilities.chargeBackend == .macOSLimit
+            ? PowerdChargePolicy.isFullChargeOverrideActive()
+            : false
+        runHeadlessSchedulesLocked(snapshot: snapshot, now: now)
         var decision = engine.evaluate(
-            snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit, now: now
+            snapshot: snapshot,
+            settings: settings,
+            capabilities: capabilities,
+            observedMacOSLimit: observedLimit,
+            macOSFullChargeOverride: fullChargeOverride,
+            now: now
         )
         if settings.startsCalibration(isDue: decision.calibrationDue, now: now), !isSuspended,
            snapshot.externalConnected, decision.calibrationStage == .idle, !decision.topUpActive,
            engine.holdTarget == nil, capabilities.canDischarge {
             engine.startCalibration(at: now)
             decision = engine.evaluate(
-                snapshot: snapshot, settings: settings, capabilities: capabilities, observedMacOSLimit: observedLimit, now: now
+                snapshot: snapshot,
+                settings: settings,
+                capabilities: capabilities,
+                observedMacOSLimit: observedLimit,
+                macOSFullChargeOverride: fullChargeOverride,
+                now: now
             )
         }
         lastDecision = decision
         syncCalibrationPersistenceLocked()
+        syncDaemonSleepAssertionLocked(decision: decision, snapshot: snapshot)
 
         if let completed = engine.lastCalibrationCompletedDate, completed != previousCalibration {
             settings.lastCalibrationDate = completed
@@ -118,7 +159,10 @@ final class DaemonController: @unchecked Sendable {
             try? settingsStore.save(settings)
         }
 
-        guard geteuid() == 0, !isSuspended else { return }
+        guard geteuid() == 0, !isSuspended else {
+            sleepAssertion.release()
+            return
+        }
         applyPowerModeLocked(snapshot, now: now)
         guard conflictsLocked().isEmpty else { return }
         if capabilities.chargeBackend == .macOSLimit {
@@ -129,6 +173,151 @@ final class DaemonController: @unchecked Sendable {
         applyLEDLocked(decision)
     }
 
+    private func syncDaemonSleepAssertionLocked(decision: PolicyDecision, snapshot: BatterySnapshot) {
+        guard geteuid() == 0, !isSuspended else {
+            sleepAssertion.release()
+            return
+        }
+        let policy = settings.effectivePolicy
+        let isOverheated = ProcessInfo.processInfo.thermalState == .critical
+            || (snapshot.isTemperatureValid && snapshot.temperatureC >= policy.thermalPauseC + 6.0)
+        let activeUpper = engine.topUpActive ? engine.topUpTarget : policy.upperLimit
+        let shouldHold = sleepCoordinator.wantsDaemonIdleSleepAssertion(
+            calibrationStage: engine.calibrationStage,
+            isCalibrationPaused: engine.isCalibrationPaused,
+            decisionPhase: decision.phase,
+            keepsAwakeUntilLimit: settings.extra.keepsAwakeUntilLimit,
+            keepsAwakeWhileDischarging: settings.extra.keepsAwakeWhileDischarging,
+            isCharging: snapshot.isCharging,
+            percentage: snapshot.percentage,
+            upperLimit: activeUpper,
+            externalConnected: snapshot.externalConnected,
+            isOverheated: isOverheated
+        )
+        sleepAssertion.setActive(shouldHold)
+    }
+
+    private func runHeadlessSchedulesLocked(snapshot: BatterySnapshot, now: Date) {
+        guard geteuid() == 0, !isSuspended else { return }
+        let appIsClosed = now.timeIntervalSince(lastAppContact) > Self.appSilence
+        guard appIsClosed else {
+            scheduleLedger.lastCheckedAt = now
+            return
+        }
+        guard now.timeIntervalSince(lastWakeAt) >= Self.postWakeScheduleGrace else {
+            // Preserve `lastCheckedAt` across the post-wake grace window so a schedule missed during
+            // sleep still fires once the grace expires if the GUI app truly stays closed.
+            return
+        }
+        let since = scheduleLedger.lastCheckedAt ?? now.addingTimeInterval(-ScheduleRule.grace)
+        scheduleLedger.lastCheckedAt = now
+        var ledgerChanged = false
+        for rule in settings.extra.schedule where rule.isOn && rule.action.isDaemonExecutable {
+            guard let fireDate = rule.dueFireDate(since: since, now: now) else { continue }
+            let key = ScheduleExecutionLedger.key(ruleID: rule.id, scheduledAt: fireDate)
+            if rule.weekdays.isEmpty && scheduleLedger.hasAnyExecution(for: rule.id) { continue }
+            guard !scheduleLedger.contains(key) else { continue }
+            if executeScheduledActionLocked(rule.action, snapshot: snapshot) {
+                scheduleLedger.record(key: key, at: now)
+                ledgerChanged = true
+            }
+        }
+        if ledgerChanged {
+            try? scheduleLedgerStore.save(scheduleLedger)
+        }
+    }
+
+    @discardableResult
+    private func executeScheduledActionLocked(_ action: AutomationAction, snapshot: BatterySnapshot) -> Bool {
+        switch action {
+        case .setLimit(let percent):
+            guard engine.calibrationStage == .idle else { return false }
+            let clamped = max(50, min(100, percent))
+            engine.resumeNormalCharging()
+            settings.mode = .manual
+            settings.manualUpperLimit = clamped
+            settings.manualSailingLower = min(settings.manualSailingLower, max(40, clamped - 5))
+            settings.sanitize()
+            settingsRevision += 1
+            try? settingsStore.save(settings)
+            return true
+        case .autoOptimal:
+            guard engine.calibrationStage == .idle else { return false }
+            engine.resumeNormalCharging()
+            settings.mode = .autoOptimal
+            settings.sanitize()
+            settingsRevision += 1
+            try? settingsStore.save(settings)
+            return true
+        case .topUp:
+            engine.startTopUp(target: 100)
+            return true
+        case .topUpTarget(let percent):
+            engine.startTopUp(target: percent)
+            return true
+        case .normalCharging:
+            engine.resumeNormalCharging()
+            return true
+        case .pauseCharging:
+            engine.hold(at: capabilities.holdTarget(for: snapshot.percentage))
+            return true
+        case .discharge(let percent):
+            engine.hold(at: capabilities.holdTarget(for: percent))
+            return true
+        case .calibrate:
+            guard engine.calibrationStage == .idle, capabilities.canDischarge else { return false }
+            engine.startCalibration()
+            return true
+        case .lowPower(let on):
+            let ok = PowerModeState.run(["-a", "lowpowermode", on ? "1" : "0"]) != nil
+            if ok {
+                powerModeTracker.clearAll()
+                settings.extra.lowPower = .unmanaged
+                if on { settings.extra.highPower = .unmanaged }
+                settingsRevision += 1
+                try? settingsStore.save(settings)
+                lastPowerModeState = PowerModeState.current()
+                lastPowerModeRead = Date()
+            }
+            return ok
+        case .highPower(let on):
+            guard powerCapabilities.supportsHighPower else { return false }
+            let ok = PowerModeState.apply(on ? .highPower : .automatic)
+            if ok {
+                powerModeTracker.clearAll()
+                settings.extra.lowPower = .unmanaged
+                settings.extra.highPower = .unmanaged
+                settingsRevision += 1
+                try? settingsStore.save(settings)
+                lastPowerModeState = PowerModeState.current()
+                lastPowerModeRead = Date()
+            }
+            return ok
+        case .powerMode(let level):
+            if level == .highPower && !powerCapabilities.supportsHighPower { return false }
+            let ok = PowerModeState.apply(level)
+            if ok {
+                powerModeTracker.clearAll()
+                settings.extra.lowPower = .unmanaged
+                settings.extra.highPower = .unmanaged
+                settingsRevision += 1
+                try? settingsStore.save(settings)
+                lastPowerModeState = PowerModeState.current()
+                lastPowerModeRead = Date()
+            }
+            return ok
+        case .sailing(let on):
+            settings.mode = .manual
+            settings.manualSailingEnabled = on
+            settings.sanitize()
+            settingsRevision += 1
+            try? settingsStore.save(settings)
+            return true
+        case .keepAwake, .allowSleep:
+            return false
+        }
+    }
+
     private func syncCalibrationPersistenceLocked() {
         let stage = engine.calibrationStage
         let paused = engine.isCalibrationPaused
@@ -137,6 +326,8 @@ final class DaemonController: @unchecked Sendable {
                settings.effectivePolicy.upperLimit >= 100 && snap.upperLimit < 100 {
                 settings.mode = snap.mode
                 settings.manualUpperLimit = snap.upperLimit
+                settings.manualSailingEnabled = snap.sailingEnabled
+                settings.manualSailingLower = snap.sailingLower
                 settings.sanitize()
                 settingsRevision += 1
                 try? settingsStore.save(settings)
@@ -149,18 +340,30 @@ final class DaemonController: @unchecked Sendable {
             return
         }
         if calibrationSnapshot == nil {
-            calibrationSnapshot = (settings.mode, settings.effectivePolicy.upperLimit)
+            calibrationSnapshot = (
+                settings.mode,
+                settings.effectivePolicy.upperLimit,
+                settings.manualSailingEnabled,
+                settings.manualSailingLower
+            )
         }
         if lastPersistedCal?.stage == stage && lastPersistedCal?.paused == paused {
             return
         }
-        let snap = calibrationSnapshot ?? (settings.mode, settings.effectivePolicy.upperLimit)
+        let snap = calibrationSnapshot ?? (
+            settings.mode,
+            settings.effectivePolicy.upperLimit,
+            settings.manualSailingEnabled,
+            settings.manualSailingLower
+        )
         let state = CalibrationPersistedState(
             stage: stage,
             startedAt: engine.calibrationStartedAt ?? Date(),
             isPaused: paused,
             snapshotMode: snap.mode,
-            snapshotUpperLimit: snap.upperLimit
+            snapshotUpperLimit: snap.upperLimit,
+            snapshotSailingEnabled: snap.sailingEnabled,
+            snapshotSailingLower: snap.sailingLower
         )
         try? calibrationStore.save(state)
         lastPersistedCal = (stage, paused)
@@ -216,9 +419,11 @@ final class DaemonController: @unchecked Sendable {
             switch nudgeAction {
             case .nudge(let tempLimit, _):
                 try limit.write(tempLimit)
+                PowerdChargePolicy.invalidateCache()
                 keeper.resetPendingWrite()
             case .restore(let restoreLimit):
                 try limit.write(restoreLimit)
+                PowerdChargePolicy.invalidateCache()
                 keeper.resetPendingWrite()
             case .none:
                 break
@@ -234,6 +439,7 @@ final class DaemonController: @unchecked Sendable {
                     now: now
                 ) {
                     try limit.write(percent)
+                    PowerdChargePolicy.invalidateCache()
                 }
             }
 
@@ -531,6 +737,7 @@ final class DaemonController: @unchecked Sendable {
             sleepCoordinator.onUserIPCCommand()
             engine.resumeNormalCharging()
             syncCalibrationPersistenceLocked()
+            sleepAssertion.release()
             restoreLocked()
             isSuspended = true
             return HelperResponse(ok: true, status: buildStatusLocked())
@@ -555,8 +762,10 @@ final class DaemonController: @unchecked Sendable {
     /// Runs when the service stops. The macOS limit stays at the user's choice, because macOS keeps it alone,
     /// but never at a passing value such as a pause or a calibration.
     func stop() {
+        eventMonitor.stop()
         lock.lock()
         defer { lock.unlock() }
+        sleepAssertion.release()
         restoreTrackedPowerModesLocked()
         restoreLocked()
         if geteuid() == 0, capabilities.chargeBackend == .macOSLimit, !isSuspended {
@@ -565,8 +774,10 @@ final class DaemonController: @unchecked Sendable {
     }
 
     func release() {
+        eventMonitor.stop()
         lock.lock()
         defer { lock.unlock() }
+        sleepAssertion.release()
         restoreTrackedPowerModesLocked()
         calibrationStore.clear()
         restoreLocked()
@@ -604,7 +815,10 @@ final class DaemonController: @unchecked Sendable {
             isCalibrationPaused: engine.isCalibrationPaused,
             chargeHoldDriftWarning: driftMonitor.hasWarned,
             settingsRevision: settingsRevision,
-            daemonEpoch: daemonEpoch
+            daemonEpoch: daemonEpoch,
+            executedScheduleKeys: scheduleLedger.activeKeys(),
+            calibrationStallWarning: engine.calibrationStallWarning,
+            isColdPaused: engine.isColdPaused
         )
     }
 
@@ -654,7 +868,9 @@ final class DaemonController: @unchecked Sendable {
             }
         case 0xe000_0300:
             lock.lock()
+            lastWakeAt = Date()
             sleepCoordinator.onHasPoweredOn()
+            PowerdChargePolicy.invalidateCache()
             lastPowerModeCheck = nil
             evaluateLocked()
             lock.unlock()

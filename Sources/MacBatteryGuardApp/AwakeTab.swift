@@ -4,6 +4,7 @@ import SwiftUI
 
 struct AwakeTab: View {
     @ObservedObject var vm: AppViewModel
+    private let untilTimeState = State(initialValue: Calendar.current.date(byAdding: .hour, value: 2, to: Date()) ?? Date())
 
     var body: some View {
         awakeSessionSection
@@ -26,12 +27,22 @@ struct AwakeTab: View {
                     .help(l.helpManualAwake)
                 Spacer()
                 if let session = awake.session {
-                    Text(session.until.map { l.untilTime(l.formatTime($0)) } ?? l.indefiniteOn)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.green)
+                    HStack(spacing: 4) {
+                        if vm.awakeStatus.isKeepingDisplayAwake {
+                            Text(l.displayAwakeBadge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.blue.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.blue)
+                        }
+                        Text(session.until.map { l.untilTime(l.formatTime($0)) } ?? l.indefiniteOn)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.green)
+                    }
                 }
             }
 
@@ -47,6 +58,16 @@ struct AwakeTab: View {
                 .controlSize(.small)
                 .help(l.helpStopAwake)
             } else {
+                HStack(spacing: 4) {
+                    ForEach([15, 30, 60, 120, 240], id: \.self) { mins in
+                        Button(l.duration(mins)) {
+                            vm.startAwakeSession(minutes: mins)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
                 HStack(spacing: 8) {
                     Slider(
                         value: Binding(
@@ -81,6 +102,34 @@ struct AwakeTab: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                HStack(spacing: 6) {
+                    DatePicker(
+                        l.untilClockLabel,
+                        selection: untilTimeState.projectedValue,
+                        displayedComponents: .hourAndMinute
+                    )
+                    .font(.caption)
+                    .controlSize(.small)
+                    Spacer()
+                    Button(l.startUntilClock) {
+                        let comps = Calendar.current.dateComponents([.hour, .minute], from: untilTimeState.wrappedValue)
+                        vm.startAwakeSession(untilHour: comps.hour ?? 18, minute: comps.minute ?? 0)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help(l.helpStartUntilClock)
+                }
+
+                Toggle(l.keepDisplayAwakeToggle, isOn: Binding(
+                    get: { awake.sessionKeepDisplayAwake ?? false },
+                    set: {
+                        vm.settings.agentAwake.sessionKeepDisplayAwake = $0
+                        vm.persistAndSyncSettings()
+                    }
+                ))
+                .font(.caption)
+                .help(l.helpKeepDisplayAwake)
             }
 
             Divider()
@@ -237,7 +286,10 @@ struct AwakeTab: View {
         let addableApps = AppThrottleController.eligibleRunningApps().filter { app in
             !watched.contains { $0.caseInsensitiveCompare(app.bundleID) == .orderedSame }
         }
-        let triggerActive = !vm.activeAwakeWatchedApps.isEmpty || vm.isCPUAwakeActive
+        let triggerActive = !vm.activeAwakeWatchedApps.isEmpty
+            || vm.isCPUAwakeActive
+            || vm.isAudioAwakeActive
+            || vm.isDisplayAwakeTriggerActive
         return Card {
             HStack {
                 Label(l.customAwakeTitle, systemImage: "cpu")
@@ -271,6 +323,36 @@ struct AwakeTab: View {
                 .labelsHidden()
                 .controlSize(.mini)
                 .frame(width: 175)
+            }
+
+            HStack {
+                Toggle(l.awakeOnAudioToggle, isOn: vm.binding(\.extra.awakeOnActiveAudio))
+                    .font(.caption)
+                    .help(l.helpAwakeOnAudio)
+                Spacer()
+                if vm.isAudioAwakeActive {
+                    Text(l.awakeActive)
+                        .font(.caption2)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            HStack {
+                Toggle(l.awakeOnExtDisplayToggle, isOn: vm.binding(\.extra.awakeOnExternalDisplay))
+                    .font(.caption)
+                    .help(l.helpAwakeOnExtDisplay)
+                Spacer()
+                if vm.isDisplayAwakeTriggerActive {
+                    Text(l.awakeActive)
+                        .font(.caption2)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                }
             }
 
             Divider()

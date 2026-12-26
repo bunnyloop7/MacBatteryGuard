@@ -275,6 +275,9 @@ enum SelfTestRunner {
         // 17. v0.3.0 additions (items 1-9)
         checkV030Additions(check)
 
+        // 18. v0.3.1 additions (items 1-8 + backward-compat & edge-case regressions)
+        checkV031Additions(check)
+
         print("Summary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
     }
@@ -1701,6 +1704,350 @@ enum SelfTestRunner {
                 && sanitizeNew.extra.awakeCPUSustainSeconds == 5,
             "Item 9: DaemonCLICommand parses/validates all subcommands, protocol v4 payload round-trips, and sanitize clamps v0.3.0 fields",
             "\(cliGood) \(cliBad) \(String(describing: decodedPayload?.settingsRevision))"
+        )
+    }
+
+    private static func checkV031Additions(_ check: (Bool, String, String) -> Void) {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // v0.3.1-1: PowerdChargePolicy bootSessionUUID validation, pmset -g battlimit parser, cross-checked fullChargeOverride
+        let archive60: [String: Any] = [
+            "$objects": ["$null", ["soclimit": 60, "terminated": false]]
+        ]
+        let archiveData = (try? PropertyListSerialization.data(fromPropertyList: archive60, format: .binary, options: 0)) ?? Data()
+        let plistWithBoot = (try? PropertyListSerialization.data(
+            fromPropertyList: ["bootSessionUUID": "BOOT-AAA", "policies": archiveData],
+            format: .binary, options: 0
+        )) ?? Data()
+        let plistBadBoot = (try? PropertyListSerialization.data(
+            fromPropertyList: ["bootSessionUUID": 12345, "policies": archiveData],
+            format: .binary, options: 0
+        )) ?? Data()
+        let bootMatch = PowerdChargePolicy.readPlist(plistData: plistWithBoot, currentBootSessionUUID: "BOOT-AAA")
+        let bootMismatch = PowerdChargePolicy.readPlist(plistData: plistWithBoot, currentBootSessionUUID: "BOOT-BBB")
+        let bootCorrupt = PowerdChargePolicy.readPlist(plistData: plistBadBoot, currentBootSessionUUID: "BOOT-AAA")
+
+        let pmsetSample = """
+        Battery level limits:
+        (
+                {
+                Terminated = 0;
+                chargeSocLimitDrain = 1;
+                chargeSocLimitOwner = 662;
+                chargeSocLimitReason = manualChargeLimit;
+                chargeSocLimitSoc = 60;
+            },
+                {
+                Terminated = 1;
+                chargeSocLimitReason = manualChargeLimit;
+                chargeSocLimitSoc = 50;
+            },
+                {
+                Terminated = 0;
+                chargeSocLimitReason = "otherPolicy";
+                chargeSocLimitSoc = 45;
+            }
+        )
+        """
+        let pmsetEnforced = PowerdChargePolicy.parsePmsetBattLimit(pmsetSample)
+        let pmsetNone = PowerdChargePolicy.parsePmsetBattLimit("No battery level limits set\n")
+        let pmsetUnknown = PowerdChargePolicy.parsePmsetBattLimit("unexpected output format")
+
+        var ovEngine = BatteryPolicyEngine()
+        let ovNotCharging = ovEngine.evaluate(
+            snapshot: makeSnapshot(pct: 75, charging: false, powerW: 0.0),
+            settings: AppSettings(), capabilities: SimulatedMac.caps,
+            observedMacOSLimit: 80, macOSFullChargeOverride: true, now: now
+        )
+        let ignoredWhenIdle = !ovEngine.isMacOSCalibrating
+        let _ = ovEngine.evaluate(
+            snapshot: makeSnapshot(pct: 75, charging: true, powerW: 25.0),
+            settings: AppSettings(), capabilities: SimulatedMac.caps,
+            observedMacOSLimit: 80, macOSFullChargeOverride: true, now: now.addingTimeInterval(5)
+        )
+        let detectedImmediate = ovEngine.isMacOSCalibrating
+        check(
+            bootMatch == .enforced(60) && bootMismatch == .unknown && bootCorrupt == .unknown
+                && pmsetEnforced == .enforced(60) && pmsetNone == .noneActive && pmsetUnknown == .unknown
+                && ovNotCharging.phase != .unsupported && ignoredWhenIdle && detectedImmediate,
+            "v0.3.1 #1: PowerdChargePolicy validates bootSessionUUID, parses pmset battlimit safely, and cross-checks fullChargeOverride",
+            "\(bootMatch) \(bootMismatch) \(pmsetEnforced) \(pmsetUnknown) \(ignoredWhenIdle) \(detectedImmediate)"
+        )
+
+        // v0.3.1-2: Event-driven BatteryEventMonitor lifecycle + anti-oscillation write bound
+        let evMonitor = BatteryEventMonitor(label: "com.bunnyloop7.selftest.events", debounceSeconds: 0.05)
+        evMonitor.start {}
+        evMonitor.stop()
+        var stableKeeper = ChargeLimitKeeper(settleTime: 15)
+        var writeCount = 0
+        for i in 0..<20 {
+            if stableKeeper.next(
+                desired: 60,
+                current: NativeLimitState(target: 60, isEnforced: true),
+                externalConnected: true,
+                enforcedLimit: 60,
+                now: now.addingTimeInterval(Double(i))
+            ) != nil {
+                writeCount += 1
+            }
+        }
+        check(
+            writeCount == 0,
+            "v0.3.1 #2: BatteryEventMonitor lifecycle tears down cleanly and matching target/enforced state produces 0 writes",
+            "writeCount=\(writeCount)"
+        )
+
+        // v0.3.1-3: Daemon idle-sleep assertion policy + idempotent ScheduleExecutionLedger (zero double-fire)
+        let coord = SleepPowerCoordinator()
+        let holdCal = coord.wantsDaemonIdleSleepAssertion(
+            calibrationStage: .dischargingTo15, isCalibrationPaused: false, decisionPhase: .calibrating,
+            keepsAwakeUntilLimit: false, keepsAwakeWhileDischarging: false,
+            isCharging: false, percentage: 60, upperLimit: 80, externalConnected: true, isOverheated: false
+        )
+        let noHoldPaused = !coord.wantsDaemonIdleSleepAssertion(
+            calibrationStage: .dischargingTo15, isCalibrationPaused: true, decisionPhase: .calibrating,
+            keepsAwakeUntilLimit: false, keepsAwakeWhileDischarging: false,
+            isCharging: false, percentage: 60, upperLimit: 80, externalConnected: true, isOverheated: false
+        )
+        let noHoldBattery = !coord.wantsDaemonIdleSleepAssertion(
+            calibrationStage: .dischargingTo15, isCalibrationPaused: false, decisionPhase: .calibrating,
+            keepsAwakeUntilLimit: true, keepsAwakeWhileDischarging: true,
+            isCharging: false, percentage: 60, upperLimit: 80, externalConnected: false, isOverheated: false
+        )
+        let noHoldOverheat = !coord.wantsDaemonIdleSleepAssertion(
+            calibrationStage: .chargingTo100, isCalibrationPaused: false, decisionPhase: .calibrating,
+            keepsAwakeUntilLimit: true, keepsAwakeWhileDischarging: true,
+            isCharging: true, percentage: 60, upperLimit: 80, externalConnected: true, isOverheated: true
+        )
+        let holdUntilLimit = coord.wantsDaemonIdleSleepAssertion(
+            calibrationStage: .idle, isCalibrationPaused: false, decisionPhase: .charging,
+            keepsAwakeUntilLimit: true, keepsAwakeWhileDischarging: false,
+            isCharging: true, percentage: 70, upperLimit: 80, externalConnected: true, isOverheated: false
+        )
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        let tBefore = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 6, minute: 55))!
+        let tAfter = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 7, minute: 5))!
+        let schedRule = ScheduleRule(action: .topUp, hour: 7, minute: 0, weekdays: [])
+        let fireDate = schedRule.dueFireDate(since: tBefore, now: tAfter, calendar: cal)
+        var daemonLedger = ScheduleExecutionLedger()
+        var appLedger = ScheduleExecutionLedger()
+        let key = fireDate.map { ScheduleExecutionLedger.key(ruleID: schedRule.id, scheduledAt: $0) }
+        if let key { daemonLedger.record(key: key, at: tAfter) }
+        let merged = appLedger.merge(keys: daemonLedger.activeKeys(now: tAfter), at: tAfter)
+        let appSkipsDuplicate = key.map { appLedger.contains($0) } == true
+        let oneTimeDone = appLedger.hasAnyExecution(for: schedRule.id)
+        let ledgerDir = FileManager.default.temporaryDirectory.appendingPathComponent("mbg-sched-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ledgerDir) }
+        let ledgerStore = ScheduleLedgerStore(fileURL: ledgerDir.appendingPathComponent("ledger.json"))
+        try? ledgerStore.save(appLedger)
+        let reloadedLedger = ledgerStore.load()
+        check(
+            holdCal && noHoldPaused && noHoldBattery && noHoldOverheat && holdUntilLimit
+                && fireDate != nil && merged && appSkipsDuplicate && oneTimeDone
+                && reloadedLedger.contains(key ?? "")
+                && AutomationAction.topUp.isDaemonExecutable && !AutomationAction.keepAwake(hours: 1).isDaemonExecutable,
+            "v0.3.1 #3: DaemonSleepAssertion policy and ScheduleExecutionLedger prevent double-firing across daemon and app",
+            "\(holdCal) \(appSkipsDuplicate) \(oneTimeDone)"
+        )
+
+        // v0.3.1-4: Network gateway fingerprint (salted hash, normalization, ContextProfile matching)
+        let macNorm = NetworkContextReader.normalizeMAC("28:4E:e9:82:5:B4")
+        let macRejectMulti = NetworkContextReader.normalizeMAC("01:00:5e:00:00:01")
+        let macRejectZero = NetworkContextReader.normalizeMAC("00:00:00:00:00:00")
+        let macRejectBcast = NetworkContextReader.normalizeMAC("ff:ff:ff:ff:ff:ff")
+        let salt1 = Data(repeating: 0x11, count: 32)
+        let salt2 = Data(repeating: 0x22, count: 32)
+        let fp1 = macNorm.map { NetworkContextReader.fingerprint(normalizedMAC: $0, salt: salt1) }
+        let fp1Again = macNorm.map { NetworkContextReader.fingerprint(normalizedMAC: $0, salt: salt1) }
+        let fp2 = macNorm.map { NetworkContextReader.fingerprint(normalizedMAC: $0, salt: salt2) }
+        let homeRule = ContextProfileRule(name: "Home", networkFingerprint: fp1, networkLabel: "Home", upperLimit: 60, sailingLower: 50)
+        let ctxHome = EvaluationContext(hasExternalDisplay: false, externalConnected: true, adapterWatts: 70, networkFingerprint: fp1, date: now)
+        let ctxCafe = EvaluationContext(hasExternalDisplay: false, externalConnected: true, adapterWatts: 70, networkFingerprint: fp2, date: now)
+        let ctxNone = EvaluationContext(hasExternalDisplay: false, externalConnected: true, adapterWatts: 70, networkFingerprint: nil, date: now)
+        check(
+            macNorm == "28:4e:e9:82:05:b4" && macRejectMulti == nil && macRejectZero == nil && macRejectBcast == nil
+                && fp1 != nil && fp1 == fp1Again && fp1 != fp2 && fp1?.hasPrefix("gw:") == true
+                && ContextProfileEngine.matchingRule(in: [homeRule], context: ctxHome)?.name == "Home"
+                && ContextProfileEngine.matchingRule(in: [homeRule], context: ctxCafe) == nil
+                && ContextProfileEngine.matchingRule(in: [homeRule], context: ctxNone) == nil,
+            "v0.3.1 #4: Salted gateway fingerprint normalization and network-based ContextProfile matching work",
+            "\(String(describing: macNorm)) \(String(describing: fp1))"
+        )
+
+        // v0.3.1-5: AwakeSession wall-clock nextDate, display-awake option, backward-compat decode
+        let baseMorning = cal.date(from: DateComponents(year: 2027, month: 2, day: 1, hour: 10, minute: 0))!
+        let nextSameDay = AwakeSession.nextDate(hour: 18, minute: 30, after: baseMorning, calendar: cal)
+        let nextTomorrow = AwakeSession.nextDate(hour: 9, minute: 0, after: baseMorning, calendar: cal)
+        let sameDayComps = cal.dateComponents([.day, .hour, .minute], from: nextSameDay)
+        let tomorrowComps = cal.dateComponents([.day, .hour, .minute], from: nextTomorrow)
+        let legacySessionJSON = #"{"includesLid":true}"#
+        let decodedLegacySession = try? JSONDecoder().decode(AwakeSession.self, from: Data(legacySessionJSON.utf8))
+        let displaySession = AwakeSession(until: nextSameDay, includesLid: true, keepDisplayAwake: true)
+        check(
+            sameDayComps.day == 1 && sameDayComps.hour == 18 && sameDayComps.minute == 30
+                && tomorrowComps.day == 2 && tomorrowComps.hour == 9 && tomorrowComps.minute == 0
+                && decodedLegacySession?.keepsDisplayAwake == false
+                && displaySession.keepsDisplayAwake == true,
+            "v0.3.1 #5: AwakeSession wall-clock nextDate wraps today/tomorrow and keepDisplayAwake decodes cleanly",
+            "\(sameDayComps) \(tomorrowComps)"
+        )
+
+        // v0.3.1-6: HighEnergyDrainMonitor (sustain, hysteresis, force-discharge exclusion, cooldown)
+        var drainMon = HighEnergyDrainMonitor(sustainSeconds: 180, cooldownSeconds: 1800)
+        let highBat = makeSnapshot(pct: 70, charging: false, ac: false, powerW: -28.0)
+        let hystBat = makeSnapshot(pct: 68, charging: false, ac: false, powerW: -22.5) // >= 25 * 0.85 (21.25)
+        let lowBat = makeSnapshot(pct: 66, charging: false, ac: false, powerW: -12.0)
+        let hForce = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: true, now: now)
+        let hStart = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now)
+        let hMid = drainMon.update(snapshot: hystBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(100))
+        let hFire = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(180))
+        let _ = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(200))
+        let hCooldown = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(400))
+        let _ = drainMon.update(snapshot: lowBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(1900))
+        let _ = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(2000))
+        let hAfterCooldown = drainMon.update(snapshot: highBat, thresholdWatts: 25, isForceDischarging: false, now: now.addingTimeInterval(2180))
+        check(
+            !hForce && !hStart && !hMid && hFire && !hCooldown && hAfterCooldown,
+            "v0.3.1 #6: HighEnergyDrainMonitor enforces 3m sustain, hysteresis, force-discharge exclusion, and 30m cooldown",
+            "\(hForce) \(hFire) \(hCooldown) \(hAfterCooldown)"
+        )
+
+        // v0.3.1-7: Sailing 1-click charge to 60% limit, smoothed charge/discharge ETA, calibration stall warning
+        var sailQuick = BatteryPolicyEngine()
+        var desk60 = AppSettings(mode: .manual)
+        desk60.manualUpperLimit = 60
+        desk60.manualSailingEnabled = true
+        desk60.manualSailingLower = 50
+        _ = sailQuick.evaluate(snapshot: makeSnapshot(pct: 60, charging: false), settings: desk60, capabilities: SimulatedMac.caps, now: now)
+        let resting53 = sailQuick.evaluate(snapshot: makeSnapshot(pct: 53, charging: false), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(5))
+        sailQuick.startTopUp(target: 60)
+        let chargeTo60 = sailQuick.evaluate(snapshot: makeSnapshot(pct: 53, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(10))
+        let lim60 = sailQuick.macOSLimit(for: chargeTo60, percentage: 53, settings: desk60)
+
+        var avg = PowerRollingAverage()
+        let chgSnap = makeSnapshot(pct: 70, charging: true, ac: true, powerW: 30.0)
+        avg.record(chgSnap, now: now)
+        let etaTo80 = avg.estimatedMinutesToReachLimit(snapshot: chgSnap, targetLimit: 80, minutes: 5, now: now.addingTimeInterval(10))
+        let drainSnap = makeSnapshot(pct: 80, charging: false, ac: true, powerW: -15.0)
+        var drainAvg = PowerRollingAverage()
+        drainAvg.record(drainSnap, now: now)
+        let etaDrain60 = drainAvg.estimatedMinutesToDischarge(snapshot: drainSnap, targetPercent: 60, minutes: 5, now: now.addingTimeInterval(10))
+
+        var stallEngine = BatteryPolicyEngine()
+        stallEngine.startCalibration(at: now)
+        _ = stallEngine.evaluate(snapshot: makeSnapshot(pct: 70, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now)
+        _ = stallEngine.evaluate(snapshot: makeSnapshot(pct: 70, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(44 * 60))
+        let beforeStall = !stallEngine.calibrationStallWarning
+        _ = stallEngine.evaluate(snapshot: makeSnapshot(pct: 70, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(46 * 60))
+        let atStall = stallEngine.calibrationStallWarning
+        _ = stallEngine.evaluate(snapshot: makeSnapshot(pct: 71, charging: true), settings: desk60, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(47 * 60))
+        let clearedOnProgress = !stallEngine.calibrationStallWarning
+        check(
+            resting53.phase == .sailingResting && chargeTo60.phase == .topUpCharging && lim60 == 60
+                && (etaTo80 ?? 0) > 0 && (etaDrain60 ?? 0) > 0
+                && beforeStall && atStall && clearedOnProgress,
+            "v0.3.1 #7: Sailing 1-click limit charge (60%), smoothed charge/discharge ETA, and 45m calibration stall guard work",
+            "\(resting53.phase) \(chargeTo60.phase) \(String(describing: etaTo80)) \(String(describing: etaDrain60)) \(atStall)"
+        )
+
+        // v0.3.1-8: Cold Protection (including sub-zero vs invalid sensor) + BatteryHealthAnalysis + legacy decode regressions
+        var coldSettings = AppSettings(mode: .manual)
+        coldSettings.extra.coldGuardEnabled = true
+        coldSettings.extra.coldPauseC = 5.0
+        coldSettings.extra.coldResumeC = 8.0
+        var coldEngine = BatteryPolicyEngine()
+        let invalidSensor = BatterySnapshot(
+            percentage: 60, isCharging: true, externalConnected: true, fullyCharged: false,
+            temperatureC: 0.0, voltageV: 12.0, amperageA: 2.0, powerW: 24.0, adapterWatts: 70,
+            cycleCount: 10, healthPercent: 98, designCapacityMAh: 6000, maxCapacityMAh: 5880,
+            temperatureValid: false
+        )
+        let subZeroSensor = BatterySnapshot(
+            percentage: 60, isCharging: true, externalConnected: true, fullyCharged: false,
+            temperatureC: -3.0, voltageV: 12.0, amperageA: 2.0, powerW: 24.0, adapterWatts: 70,
+            cycleCount: 10, healthPercent: 98, designCapacityMAh: 6000, maxCapacityMAh: 5880,
+            temperatureValid: true
+        )
+        let stillCold = BatterySnapshot(
+            percentage: 60, isCharging: false, externalConnected: true, fullyCharged: false,
+            temperatureC: 6.5, voltageV: 12.0, amperageA: 0.0, powerW: 0.0, adapterWatts: 70,
+            cycleCount: 10, healthPercent: 98, designCapacityMAh: 6000, maxCapacityMAh: 5880,
+            temperatureValid: true
+        )
+        let warmed = BatterySnapshot(
+            percentage: 60, isCharging: false, externalConnected: true, fullyCharged: false,
+            temperatureC: 8.0, voltageV: 12.0, amperageA: 0.0, powerW: 0.0, adapterWatts: 70,
+            cycleCount: 10, healthPercent: 98, designCapacityMAh: 6000, maxCapacityMAh: 5880,
+            temperatureValid: true
+        )
+        let dInvalid = coldEngine.evaluate(snapshot: invalidSensor, settings: coldSettings, capabilities: SimulatedMac.caps, now: now)
+        let dSubZero = coldEngine.evaluate(snapshot: subZeroSensor, settings: coldSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(5))
+        let pausedColdFlag = coldEngine.isColdPaused
+        let dStillCold = coldEngine.evaluate(snapshot: stillCold, settings: coldSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(10))
+        let stillColdFlag = coldEngine.isColdPaused
+        let dWarmed = coldEngine.evaluate(snapshot: warmed, settings: coldSettings, capabilities: SimulatedMac.caps, now: now.addingTimeInterval(15))
+        let clearedColdFlag = !coldEngine.isColdPaused
+
+        var hist = BatteryHistory()
+        let day1Snap = BatterySnapshot(
+            percentage: 80, isCharging: false, externalConnected: true, fullyCharged: false,
+            temperatureC: 28, voltageV: 12.0, amperageA: 3.0, powerW: 36.0, adapterWatts: 70,
+            cycleCount: 50, healthPercent: 96.0, designCapacityMAh: 6000, maxCapacityMAh: 5760,
+            rawMaxCapacityMAh: 5760, temperatureValid: true
+        )
+        let day31Snap = BatterySnapshot(
+            percentage: 80, isCharging: false, externalConnected: false, fullyCharged: false,
+            temperatureC: 28, voltageV: 12.0, amperageA: -2.0, powerW: -24.0, adapterWatts: 0,
+            cycleCount: 60, healthPercent: 95.0, designCapacityMAh: 6000, maxCapacityMAh: 5700,
+            rawMaxCapacityMAh: 5460, temperatureValid: true
+        )
+        _ = hist.record(day1Snap, now: now)
+        _ = hist.record(day31Snap, now: now.addingTimeInterval(30 * 86_400))
+        let analysis = BatteryHealthAnalysis.analyze(history: hist, current: day31Snap)
+
+        // Legacy decode regression fixtures (v0.3.0 CalibrationPersistedState, ExtraSettings & DaemonStatusPayload)
+        let legacyCalJSON = #"{"stage":"dischargingTo15","startedAt":"2026-01-01T00:00:00Z","isPaused":false,"snapshotMode":"manual","snapshotUpperLimit":60}"#
+        let decISO = JSONDecoder(); decISO.dateDecodingStrategy = .iso8601
+        let decodedLegacyCal = try? decISO.decode(CalibrationPersistedState.self, from: Data(legacyCalJSON.utf8))
+        let legacyExtraJSON = #"{"language":"ko","alerts":["hot","unknownFutureAlert"]}"#
+        let decodedLegacyExtra = try? JSONDecoder().decode(ExtraSettings.self, from: Data(legacyExtraJSON.utf8))
+        let basePayload = DaemonStatusPayload(
+            daemonVersion: "0.3.0", isRunningAsRoot: true, snapshot: day1Snap,
+            capabilities: SimulatedMac.caps,
+            decision: PolicyDecision(phase: .holdingAtLimit, action: .inhibitCharging, magSafeLED: .green, reason: "", calibrationStage: .idle, topUpActive: false, calibrationDue: false),
+            settings: AppSettings(), conflicts: [], lastHardwareError: nil
+        )
+        let encISO = JSONEncoder(); encISO.dateEncodingStrategy = .iso8601
+        let strippedPayload: DaemonStatusPayload? = {
+            guard let data = try? encISO.encode(basePayload),
+                  var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+            obj.removeValue(forKey: "executedScheduleKeys")
+            obj.removeValue(forKey: "calibrationStallWarning")
+            obj.removeValue(forKey: "isColdPaused")
+            guard let stripped = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+            return try? decISO.decode(DaemonStatusPayload.self, from: stripped)
+        }()
+        check(
+            dInvalid.phase == .charging && !dInvalid.reason.hasPrefix("Cold")
+                && dSubZero.phase == .thermalPaused && pausedColdFlag
+                && dStillCold.phase == .thermalPaused && stillColdFlag
+                && dWarmed.phase == .charging && clearedColdFlag
+                && analysis.daysTracked == 2
+                && analysis.healthChangePerMonth == -1.0
+                && analysis.healthLossPer100Cycles == 10.0
+                && analysis.estimatedRemainingCyclesTo80 == 150
+                && analysis.recommendsCalibrationForDrift
+                && analysis.maxChargePowerW == 36.0 && analysis.maxDischargePowerW == 24.0
+                && decodedLegacyCal?.snapshotUpperLimit == 60 && decodedLegacyCal?.snapshotSailingLower == nil
+                && decodedLegacyExtra?.coldGuardEnabled == false && decodedLegacyExtra?.highEnergyAlertWatts == 25.0
+                && decodedLegacyExtra?.alerts == [.hot]
+                && strippedPayload?.executedScheduleKeys == []
+                && strippedPayload?.calibrationStallWarning == false
+                && strippedPayload?.isColdPaused == false,
+            "v0.3.1 #8: Cold Protection (sub-zero & invalid-sensor guard), BatteryHealthAnalysis, and legacy fixture decoding work",
+            "\(dInvalid.phase) \(dSubZero.phase) \(dWarmed.phase) \(String(describing: analysis.healthChangePerMonth)) \(String(describing: analysis.estimatedRemainingCyclesTo80))"
         )
     }
 }

@@ -439,6 +439,7 @@ struct L10n: Sendable {
         case .calibrationDue: return t("Calibration Recommended", "배터리 보정 권장", "キャリブレーション推奨", "建议校准电池")
         case .calibrationComplete: return t("Calibration Complete", "배터리 보정 완료", "キャリブレーション完了", "电池校准完成")
         case .slowCharger: return t("Weak Charger Detected", "충전기 출력 부족", "充電器出力不足", "充电器功率不足")
+        case .highEnergyApp: return t("High Battery Drain App", "배터리 전력 폭주 앱 감지", "高消費電力アプリを検出", "检测到高耗电应用")
         case .awakeEnded: return t("Sleep Prevention Ended", "절전 방지 종료", "スリープ防止終了", "防休眠已结束")
         case .schedule: return t("Schedule Executed", "예약 실행", "スケジュール実行", "定时任务已执行")
         }
@@ -455,6 +456,7 @@ struct L10n: Sendable {
         case .calibrationDue: return t("Notifies when the recommended calibration interval has elapsed.", "마지막 보정 이후 권장 주기가 지났을 때 알립니다.", "前回のキャリブレーションから推奨期間が経過した時に通知します。", "距离上次校准达到建议周期时通知。")
         case .calibrationComplete: return t("Notifies when a 4-stage calibration cycle finishes.", "4단계 배터리 보정이 완료되었을 때 알립니다.", "4段階キャリブレーションが完了した時に通知します。", "4阶段电池校准完成时通知。")
         case .slowCharger: return t("Notifies if battery drains while plugged in due to high load.", "충전기 연결 중 소비 전력이 더 커서 배터리가 줄어들 때 알립니다.", "充電中にもかかわらず消費電力が上回り残量が減る時に通知します。", "插电状态下因负载过高导致掉电时通知。")
+        case .highEnergyApp: return t("Notifies when running on battery and sustained drain exceeds your wattage threshold for 3 minutes.", "배터리 사용 중 설정 전력 이상 소비가 3분 지속될 때 원인 앱을 찾아 알립니다.", "バッテリー駆動時に設定W以上の消費が3分続くと原因アプリを通知します。", "使用电池时若持续3分钟超出设定功耗，自动查找并通知高耗电应用。")
         case .awakeEnded: return t("Notifies when a manual awake session ends by timer or safety guard.", "직접 절전 방지가 시간 만료나 안전 조건으로 종료될 때 알립니다.", "手動スリープ防止が時間切れや安全解除で終了した時に通知します。", "手动防休眠因定时结束或安全保护停止时通知。")
         case .schedule: return t("Notifies whenever a scheduled automation rule runs.", "예약해 둔 자동화 규칙이 실행되었을 때 알립니다.", "予約した自動化ルールが実行された時に通知します。", "定时自动化规则执行时通知。")
         }
@@ -574,10 +576,10 @@ struct L10n: Sendable {
     var calInProgress: String { t("Calibration in Progress", "배터리 보정 진행 중", "キャリブレーション実行中", "电池校准进行中") }
     func elapsed(_ dur: String) -> String { t("Elapsed \(dur)", "경과 \(dur)", "経過 \(dur)", "已耗时 \(dur)") }
     var calRunningNote: String {
-        t("Sleep is prevented during calibration. Unplugging pauses it; reconnecting resumes.",
-          "보정 중에는 절전이 자동으로 방지됩니다. 충전기를 빼면 잠시 대기하고 다시 꽂으면 이어집니다.",
-          "実行中はスリープが自動防止されます。電源を外すと待機し、再接続で再開します。",
-          "校准期间将自动防止休眠；拔掉电源会暂停，重新插电后继续。")
+        t("Idle sleep is prevented by the Helper while plugged in (enable Clamshell Discharge in Awake to continue with the lid closed). Unplugging pauses; reconnecting resumes.",
+          "충전기 연결 중에는 앱을 닫아도 Helper가 유휴 절전을 방지합니다(덮개 닫힘 유지는 절전 방지 탭의 클램쉘 방전 옵션 필요). 충전기를 빼면 잠시 대기하고 다시 꽂으면 이어집니다.",
+          "電源接続中はアプリを閉じてもHelperがアイドルスリープを防止します（蓋閉じ維持はスリープ防止タブのクラムシェル放電設定が必要）。電源を外すと待機し、再接続で再開します。",
+          "插电时即使退出应用也会由Helper防止空闲休眠（合盖继续需在防休眠页开启合盖放电）；拔电会暂停，重插后继续。")
     }
 
     var autoActiveTitle: String { t("Auto-Optimal Protection Active", "오토 수명 최적화 적용 중", "自動最適保護が有効", "自动寿命优化已启用") }
@@ -1029,7 +1031,7 @@ struct L10n: Sendable {
         case .calibrationDue: return t("\(calDays) days since last calibration. Calibration is recommended.", "마지막 보정 이후 \(calDays)일이 지났습니다. 배터리 보정을 권장합니다.", "前回のキャリブから\(calDays)日経過しました。実行を推奨します。", "距上次校准已过\(calDays)天，建议进行电池校准。")
         case .calibrationComplete: return t("Calibration complete. Returned to \(upperLimit)% limit.", "배터리 보정이 완료되어 \(upperLimit)% 제한으로 돌아왔습니다.", "キャリブレーションが完了し\(upperLimit)%制限に戻りました。", "电池校准完成，已恢复\(upperLimit)%上限。")
         case .slowCharger: return t("Charger connected, but battery is draining under load.", "충전기가 연결되어 있지만 소비 전력이 더 커서 배터리가 소모되고 있습니다.", "充電中ですが負荷が高くバッテリーが減少しています。", "已连接充电器，但高负载下电池仍在掉电。")
-        case .awakeEnded, .schedule: return detail ?? ""
+        case .highEnergyApp, .awakeEnded, .schedule: return detail ?? ""
         }
     }
 
@@ -1268,4 +1270,182 @@ struct L10n: Sendable {
                      "退出冲突应用并移除其后台Helper服务。")
         }
     }
+
+    // MARK: - v0.3.1 Additions (Network Profiles, Awake Extensions, High Energy Alerts, Sailing Quick Charge, Discharge ETA, Stall Guard, Cold Guard & Health Analysis)
+
+    func remainingToDischarge(_ target: Int, _ dur: String) -> String {
+        t("\(dur) to \(target)% (drain)", "\(target)%까지 방전 \(dur)", "\(target)%まで放電\(dur)", "放至\(target)%约需\(dur)")
+    }
+
+    func chargeToLimitNow(_ limit: Int) -> String {
+        t("Charge to \(limit)% Limit Now", "지금 상한(\(limit)%)까지 충전", "今すぐ上限(\(limit)%)まで充電", "立即充至上限 (\(limit)%)")
+    }
+    func helpChargeToLimitNow(_ limit: Int) -> String {
+        t("Ends Sailing rest early and charges once up to your \(limit)% charge limit.",
+          "Sailing 대기를 잠시 풀고 설정해 둔 \(limit)% 상한까지 지금 바로 충전합니다.",
+          "Sailing待機を終了し、現在の充電上限(\(limit)%)まで今すぐ充電します。",
+          "提前结束Sailing待机，立即充电至当前\(limit)%上限。")
+    }
+
+    var calStallTitle: String {
+        t("Calibration Progress Stalled", "배터리 보정 진행 정체 감지", "キャリブレーション進行停滞", "电池校准进度停滞")
+    }
+    var calStallNote: String {
+        t("Battery percentage has not moved for over 45 minutes. Check charger power or pause/stop calibration to restore your normal limit.",
+          "45분 이상 잔량 변화가 없습니다. 충전기 연결이나 출력 상태를 확인하거나 보정을 일시정지·중지해 원래 충전 제한으로 복구하세요.",
+          "45分以上残量が変化していません。充電器の接続・出力を確認するか、一時停止または中止して通常の上限へ戻してください。",
+          "电量已超过45分钟无变化。请检查充电器状态，或暂停/停止校准以恢复原有充电上限。")
+    }
+
+    // Network-Based Auto Profiles
+    func tplCurrentNetwork(_ limit: Int) -> String {
+        t("Current Network → \(limit)%", "현재 네트워크 → \(limit)%", "現在のネットワーク → \(limit)%", "当前网络 → \(limit)%")
+    }
+    var profileNetworkFilter: String {
+        t("Filter by local network (place)", "네트워크(장소) 조건 사용", "ネットワーク（場所）条件を使用", "按本地网络（地点）匹配")
+    }
+    var helpProfileNetwork: String {
+        t("Matches your router's local salted gateway fingerprint offline with zero Location permission.",
+          "위치 권한이나 외부 통신 없이 공유기 게이트웨이 로컬 지문으로 집·사무실 등 장소를 구분합니다.",
+          "位置情報権限や外部通信なしで、ルーターのローカル指紋により自宅・職場などを自動判別します。",
+          "无需定位权限或联网，通过路由器网关本地指纹自动识别家/办公室等场景。")
+    }
+    var profileNetworkLabelPlaceholder: String {
+        t("Place label (e.g. Home, Office)", "장소 이름 (예: 집, 사무실)", "場所名（例：自宅、職場）", "地点名称（如：家、办公室）")
+    }
+    var useCurrentNetwork: String {
+        t("Use Current", "현재 네트워크", "現在の接続を使用", "使用当前网络")
+    }
+    func bindCurrentNetwork(_ tag: String) -> String {
+        t("Bind Current Network (\(tag))", "현재 네트워크 등록 (\(tag))", "現在のネットワークを登録 (\(tag))", "绑定当前网络 (\(tag))")
+    }
+    func profileNetworkMatchedHint(_ suffix: String) -> String {
+        t("Bound locally to gateway fingerprint #\(suffix) (never exported as raw MAC).",
+          "로컬 게이트웨이 지문 #\(suffix)에 연결됨(원본 MAC은 저장·내보내기되지 않음).",
+          "ローカルゲートウェイ指紋 #\(suffix) に紐付け済（生MACは保存されません）。",
+          "已绑定本地网关指纹 #\(suffix)（不会明文保存路由器MAC）。")
+    }
+    var profileNetworkUnavailable: String {
+        t("No local Ethernet/Wi-Fi gateway detected right now (VPN/IPv6-only/offline).",
+          "현재 인식 가능한 로컬 Wi-Fi/유선 게이트웨이가 없습니다(오프라인·VPN·IPv6 전용).",
+          "現在ローカルWi-Fi/有線ゲートウェイを検出できません（オフライン・VPN・IPv6のみ）。",
+          "当前未检测到本地Wi-Fi/以太网网关（离线、VPN或纯IPv6环境）。")
+    }
+
+    // Awake Extensions
+    var displayAwakeBadge: String {
+        t("Display On", "화면 유지", "画面維持", "屏幕常亮")
+    }
+    var untilClockLabel: String {
+        t("Until time", "시각 지정", "時刻指定", "保持至指定时间")
+    }
+    var startUntilClock: String {
+        t("Start", "시작", "開始", "开始")
+    }
+    var helpStartUntilClock: String {
+        t("Keeps the Mac awake until the chosen wall-clock time (today or tomorrow).",
+          "선택한 시각(오늘 또는 내일)까지 절전을 방지합니다.",
+          "指定した時刻（今日または明日）までスリープを防止します。",
+          "保持Mac唤醒直至所选时间点（今天或明天）。")
+    }
+    var keepDisplayAwakeToggle: String {
+        t("Also keep display awake (presentations / reading)", "화면도 켜 두기 (발표·대시보드·읽기용)", "ディスプレイも点灯維持（プレゼン・閲覧用）", "同时保持屏幕常亮（演示/阅读）")
+    }
+    var helpKeepDisplayAwake: String {
+        t("Prevents display sleep during manual awake sessions. Built-in display still sleeps automatically if the lid closes without an external monitor.",
+          "직접 절전 방지 중 화면 꺼짐도 막습니다. 외장 모니터 없이 덮개를 닫으면 안전을 위해 내장 화면은 자동으로 꺼집니다.",
+          "手動スリープ防止中に画面消灯も防ぎます。外部モニタなしで蓋を閉じた場合は内蔵画面は自動消灯します。",
+          "手动防休眠期间阻止屏幕熄灭；未接外接屏合盖时内置屏仍会自动熄屏以保安全。")
+    }
+    var awakeOnAudioToggle: String {
+        t("Keep awake during active audio / calls", "오디오 재생·화상회의 중 자동 유지", "音声再生・通話中は自動で維持", "播放音频或通话时自动防休眠")
+    }
+    var helpAwakeOnAudio: String {
+        t("Prevents sleep while any app is actively outputting audio (meetings, calls, media).",
+          "화상회의·통화·미디어 등 오디오 출력이 활성화된 동안 자동으로 절전을 막습니다.",
+          "オンライン会議・通話・メディア等の音声出力中は自動的にスリープを防ぎます。",
+          "当任意应用正在输出音频（会议、通话、媒体）时自动防止休眠。")
+    }
+    var awakeOnExtDisplayToggle: String {
+        t("Keep awake while external display connected", "외장 모니터 연결 중 자동 유지", "外部ディスプレイ接続中は自動で維持", "连接外接显示器时自动防休眠")
+    }
+    var helpAwakeOnExtDisplay: String {
+        t("Automatically prevents idle sleep whenever an external monitor is connected.",
+          "외장 모니터가 연결되어 있는 동안 자동으로 절전을 방지합니다.",
+          "外部ディスプレイが接続されている間、自動でスリープを防止します。",
+          "连接外接显示器期间自动防止系统休眠。")
+    }
+
+    // High Energy Drain Alert
+    var alertHighEnergyThreshold: String {
+        t("High drain alert at", "전력 폭주 알림 기준", "高消費アラート基準", "高耗电提醒阈值")
+    }
+    func highEnergyAppBody(name: String, impact: Double, watts: Double) -> String {
+        let w = String(format: "%.1fW", watts)
+        let imp = String(format: "%.0f", impact)
+        return t("\(name) (impact \(imp)) is sustaining \(w) battery drain. Open Battery tab to throttle or quit it.",
+                 "\(name)(영향도 \(imp))이(가) 배터리에서 \(w) 고전력을 지속 소비 중입니다. 배터리 탭에서 스로틀링하거나 종료할 수 있습니다.",
+                 "\(name)（影響度 \(imp)）がバッテリー駆動で\(w)の高消費を続けています。バッテリータブで制限または終了できます。",
+                 "\(name)（影响值 \(imp)）正在电池模式下持续消耗 \(w) 高功耗，可在电池页降频或退出。")
+    }
+    func highEnergyGenericBody(watts: Double) -> String {
+        let w = String(format: "%.1fW", watts)
+        return t("Sustained \(w) battery drain detected for 3+ minutes. Check Energy Impact Apps.",
+                 "배터리에서 \(w) 고전력 소비가 3분 이상 지속되고 있습니다. 전력을 많이 쓰는 앱을 확인해 주세요.",
+                 "バッテリー駆動で\(w)の高消費が3分以上続いています。高消費電力アプリを確認してください。",
+                 "电池模式已连续3分钟以上维持 \(w) 高功耗，请检查高耗电应用。")
+    }
+
+    // Cold Protection & Health Analysis
+    var coldGuardToggle: String {
+        t("Cold Protection (prevent sub-5°C charging)", "저온 충전 보호 (영하·저온 리튬 도금 방지)", "低温充電保護（低温劣化を防止）", "低温充电保护（防止低温析锂）")
+    }
+    var helpColdGuard: String {
+        t("Pauses charging when the battery pack is too cold to prevent permanent lithium plating.",
+          "겨울철 이동 직후 등 배터리 온도가 너무 낮을 때 충전을 잠시 멈춰 영구적인 리튬 도금 손상을 막습니다.",
+          "冬場の移動直後などバッテリー温度が低すぎる時に充電を一時停止し、リチウム析出による劣化を防ぎます。",
+          "电池温度过低时暂停充电，避免低温充电造成的永久性析锂损伤。")
+    }
+    var coldPauseLabel: String { t("Pause at or below", "충전 멈춤 저온", "停止温度(低温)", "低温暂停阈值") }
+    var coldResumeLabel: String { t("Resume at or above", "충전 재개 온도", "再開温度", "恢复充电阈值") }
+    var helpColdPause: String {
+        t("Pauses charging when valid battery temperature drops to or below this value (including below 0°C).",
+          "정상 측정된 배터리 온도가 이 온도 이하(영하 포함)로 내려가면 충전을 멈춥니다.",
+          "バッテリー温度がこの値以下（氷点下含む）になると充電を停止します。",
+          "有效电池温度降至此值或以下（含零下）时暂停充电。")
+    }
+    var helpColdResume: String {
+        t("Resumes charging once battery warms back up to this temperature.",
+          "배터리 온도가 이 온도 이상으로 회복되면 충전을 다시 시작합니다.",
+          "バッテリー温度がこの値以上に回復すると充電を再開します。",
+          "电池回温至此温度或以上时自动恢复充电。")
+    }
+    var phaseColdPaused: String { t("Cold Guard Paused", "저온 보호 중", "低温保護で一時停止", "低温保护已暂停") }
+    func detailColdPaused(_ nowTemp: String, _ resumeTemp: String) -> String {
+        t("Battery is too cold (\(nowTemp)). Charging resumes automatically at \(resumeTemp) or above.",
+          "배터리가 너무 차가워(\(nowTemp)) 충전을 멈췄습니다. \(resumeTemp) 이상으로 데워지면 다시 충전합니다.",
+          "バッテリー温度が低いため(\(nowTemp))充電を停止中です。\(resumeTemp)以上で再開します。",
+          "电池温度过低（\(nowTemp)），已暂停充电；回温至\(resumeTemp)以上自动恢复。")
+    }
+    var coldGuardAlertTitle: String { t("Cold Protection Activated", "저온 충전 보호 작동", "低温保護が作動", "低温保护已触发") }
+    func coldGuardAlertBody(_ tempStr: String) -> String {
+        t("Charging paused because battery temperature is \(tempStr).",
+          "배터리 온도가 \(tempStr)로 낮아 충전을 일시 정지했습니다.",
+          "バッテリー温度が\(tempStr)と低いため充電を一時停止しました。",
+          "电池温度降至\(tempStr)，已暂停充电以保护电芯。")
+    }
+
+    var healthWearPer100Cycles: String { t("Wear / 100 cycles", "100사이클당 열화", "100回あたり劣化", "每100循环损耗") }
+    var healthMonthlyTrend: String { t("Monthly health trend", "월간 수명 추세", "月間容量推移", "月度健康趋势") }
+    var healthEstCyclesTo80: String { t("Est. cycles left to 80%", "80%까지 예상 잔여", "80%まで推定残り", "预计距80%剩余") }
+    func cyclesCount(_ n: Int) -> String { t("~\(n) cycles", "약 \(n)회", "約\(n)回", "约 \(n) 次") }
+    var healthBmsDrift: String { t("BMS vs OS gauge drift", "BMS–OS 잔량 편차", "BMSとOSの容量差", "BMS与系统读数偏差") }
+    var healthDriftCalibrationHint: String {
+        t("Raw BMS capacity differs by ≥3% from macOS health — consider running Calibration.",
+          "원시 BMS 용량과 macOS 표시 수명의 차이가 3% 이상입니다. 배터리 보정을 권장합니다.",
+          "BMS生容量とmacOS表示の差が3%以上あります。キャリブレーションをおすすめします。",
+          "原始BMS容量与macOS显示偏差≥3%，建议执行一次电池校准。")
+    }
+    var rowEnergyCapacity: String { t("Energy Capacity", "에너지 용량", "電力量容量", "能量容量") }
+    var rowPeakPower: String { t("Recorded Peak Power", "관측 최대 충·방전", "記録最大充放電", "记录峰值充放功率") }
 }

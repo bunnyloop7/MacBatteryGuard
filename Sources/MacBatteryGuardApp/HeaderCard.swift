@@ -45,7 +45,7 @@ struct HeaderCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
                         Label(
-                            vm.formatTemperature(vm.snapshot.temperatureC),
+                            vm.formatTemperature(vm.snapshot.temperatureC, valid: vm.snapshot.isTemperatureValid),
                             systemImage: "thermometer.medium"
                         )
                         .help(l.helpTemperature)
@@ -231,6 +231,29 @@ struct BannersSection: View {
                 .red,
                 l.driftBannerNote(vm.currentLimit)
             )
+        }
+
+        if vm.calibrationStallWarning {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l.calStallTitle)
+                        .font(.caption.weight(.semibold))
+                    Note(l.calStallNote)
+                    HStack(spacing: 6) {
+                        Button(l.pauseShort) { vm.toggleCalibrationPause() }
+                            .buttonStyle(.bordered)
+                        Button(l.stopCalibrate) { vm.toggleCalibration() }
+                            .buttonStyle(.bordered)
+                    }
+                    .controlSize(.small)
+                    .font(.caption)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
         }
 
         if vm.isSlowCharger {

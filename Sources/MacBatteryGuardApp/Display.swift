@@ -6,7 +6,7 @@ extension AppViewModel {
     var l: L10n { L10n(settings.extra.language) }
 
     var menuBarSymbol: String {
-        if decision?.phase == .thermalPaused { return "flame.fill" }
+        if decision?.phase == .thermalPaused { return isColdPaused ? "snowflake" : "flame.fill" }
         if decision?.phase == .calibrating { return "arrow.triangle.2.circlepath" }
         if awakeStatus.isPreventingSleep { return "bolt.shield.fill" }
         if decision?.phase == .paused { return "pause.circle" }
@@ -31,8 +31,8 @@ extension AppViewModel {
         powerMode?.activeLevel(externalConnected: snapshot.externalConnected) ?? .automatic
     }
 
-    func formatTemperature(_ celsius: Double, decimals: Int = 1) -> String {
-        guard celsius > 0 else { return settings.extra.usesFahrenheit ? "--°F" : "--°C" }
+    func formatTemperature(_ celsius: Double, valid: Bool = true, decimals: Int = 1) -> String {
+        guard valid, celsius > -40 && celsius < 95 else { return settings.extra.usesFahrenheit ? "--°F" : "--°C" }
         if settings.extra.usesFahrenheit {
             let f = celsius * 9.0 / 5.0 + 32.0
             return String(format: "%.\(decimals)f°F", f)
@@ -52,7 +52,7 @@ extension AppViewModel {
         } else if extra.menuBarShowsLimit {
             parts.append("≤\(currentLimit)%")
         }
-        if extra.menuBarShowsTemperature, snapshot.temperatureC > 0 {
+        if extra.menuBarShowsTemperature, snapshot.isTemperatureValid {
             parts.append(formatTemperature(snapshot.temperatureC, decimals: 0))
         }
         if extra.menuBarShowsPower, let watts = snapshot.systemPowerW { parts.append(String(format: "%.0fW", watts)) }
@@ -71,10 +71,33 @@ extension AppViewModel {
         return last.addingTimeInterval(Double(settings.effectivePolicy.calibrationIntervalDays) * 86_400)
     }
 
-    /// Time to the limit while charging, or to empty on battery.
+    /// Target percentage when actively discharging on AC (forced discharge, calibration, or drain-to-limit).
+    private var activeDischargeTarget: Int? {
+        guard snapshot.externalConnected else { return nil }
+        if decision?.phase == .calibrating {
+            switch decision?.calibrationStage {
+            case .dischargingTo15: return 15
+            case .dischargingToTarget: return settings.effectivePolicy.upperLimit
+            default: return nil
+            }
+        }
+        if decision?.phase == .discharging || isDrainingToLimit {
+            return settings.effectivePolicy.upperLimit
+        }
+        if usesNativeLimit && nativePhase == .drainingToLimit {
+            return nativeLimit?.effectiveLimit ?? 100
+        }
+        return nil
+    }
+
+    /// Time to the limit while charging, to target while discharging on AC, or to empty on battery.
     var remainingMinutes: Int? {
         if snapshot.externalConnected {
-            return snapshot.minutesToReach(currentLimit)
+            if let target = activeDischargeTarget, snapshot.percentage > target {
+                return powerAverage.estimatedMinutesToDischarge(snapshot: snapshot, targetPercent: target, minutes: 5)
+            }
+            return powerAverage.estimatedMinutesToReachLimit(snapshot: snapshot, targetLimit: currentLimit, minutes: 5)
+                ?? snapshot.minutesToReach(currentLimit)
         }
         return snapshot.minutesToEmpty ?? powerAverage.estimatedMinutesToEmpty(snapshot: snapshot, minutes: 15)
     }
@@ -82,9 +105,13 @@ extension AppViewModel {
     var remainingText: String? {
         remainingMinutes.map { minutes in
             let dur = l.duration(minutes)
-            return snapshot.externalConnected
-                ? l.remainingToLimit(currentLimit, dur)
-                : l.remainingOnBattery(dur)
+            if snapshot.externalConnected {
+                if let target = activeDischargeTarget, snapshot.percentage > target {
+                    return l.remainingToDischarge(target, dur)
+                }
+                return l.remainingToLimit(currentLimit, dur)
+            }
+            return l.remainingOnBattery(dur)
         }
     }
 
@@ -127,7 +154,7 @@ extension AppViewModel {
             if isStandbyAboveLimit { return l.phaseStandby0W }
             return l.phaseHolding(policy.upperLimit)
         case .sailingResting: return l.phaseSailing(policy.sailingLower, policy.upperLimit)
-        case .thermalPaused: return l.phaseThermalPaused
+        case .thermalPaused: return isColdPaused ? l.phaseColdPaused : l.phaseThermalPaused
         case .topUpCharging: return l.phaseTopUpChargingTarget(activeTopUpTarget ?? 100)
         case .topUpFull: return l.phaseTopUpFullTarget(activeTopUpTarget ?? 100)
         case .calibrating: return isCalibrationPaused ? l.phaseCalibratingPaused : l.phaseCalibrating
@@ -167,8 +194,14 @@ extension AppViewModel {
         case .holdingAtLimit where isStandbyAboveLimit:
             return l.detailStandbyAboveLimit
         case .thermalPaused:
+            if isColdPaused {
+                return l.detailColdPaused(
+                    formatTemperature(snapshot.temperatureC, valid: snapshot.isTemperatureValid),
+                    formatTemperature(settings.extra.coldResumeC, decimals: 0)
+                )
+            }
             return l.detailThermalPaused(
-                formatTemperature(snapshot.temperatureC),
+                formatTemperature(snapshot.temperatureC, valid: snapshot.isTemperatureValid),
                 formatTemperature(policy.thermalResumeC, decimals: 0)
             )
         case .sailingResting: return l.detailSailing(policy.sailingLower)
@@ -198,7 +231,7 @@ extension AppViewModel {
         case .holdingAtLimit where isStandbyAboveLimit: return .secondary
         case .holdingAtLimit, .sailingResting, .topUpFull: return .green
         case .charging, .topUpCharging: return .orange
-        case .thermalPaused: return .red
+        case .thermalPaused: return isColdPaused ? .cyan : .red
         case .calibrating: return isCalibrationPaused ? .yellow : .purple
         case .onBattery, .discharging: return .blue
         case .paused: return .yellow

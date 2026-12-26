@@ -1,4 +1,5 @@
 import Foundation
+import IOKit.pwr_mgt
 
 public struct CalibrationPersistedState: Codable, Sendable, Equatable {
     public var stage: CalibrationStage
@@ -6,19 +7,25 @@ public struct CalibrationPersistedState: Codable, Sendable, Equatable {
     public var isPaused: Bool
     public var snapshotMode: BatteryControlMode
     public var snapshotUpperLimit: Int
+    public var snapshotSailingEnabled: Bool?
+    public var snapshotSailingLower: Int?
 
     public init(
         stage: CalibrationStage,
         startedAt: Date,
         isPaused: Bool,
         snapshotMode: BatteryControlMode,
-        snapshotUpperLimit: Int
+        snapshotUpperLimit: Int,
+        snapshotSailingEnabled: Bool? = nil,
+        snapshotSailingLower: Int? = nil
     ) {
         self.stage = stage
         self.startedAt = startedAt
         self.isPaused = isPaused
         self.snapshotMode = snapshotMode
         self.snapshotUpperLimit = snapshotUpperLimit
+        self.snapshotSailingEnabled = snapshotSailingEnabled
+        self.snapshotSailingLower = snapshotSailingLower
     }
 }
 
@@ -103,5 +110,79 @@ public struct SleepPowerCoordinator: Sendable, Equatable {
         if calibrationStage != .idle && !isCalibrationPaused { return true }
         if keepsAwakeUntilLimit && isCharging && percentage < upperLimit { return true }
         return false
+    }
+
+    /// True when the background daemon should hold an `IOPMAssertion` preventing idle system sleep
+    /// (open-lid / plugged-in protection even when the menu bar GUI is closed).
+    public func wantsDaemonIdleSleepAssertion(
+        calibrationStage: CalibrationStage,
+        isCalibrationPaused: Bool,
+        decisionPhase: GuardPhase,
+        keepsAwakeUntilLimit: Bool,
+        keepsAwakeWhileDischarging: Bool,
+        isCharging: Bool,
+        percentage: Int,
+        upperLimit: Int,
+        externalConnected: Bool,
+        isOverheated: Bool
+    ) -> Bool {
+        guard externalConnected, !isOverheated else { return false }
+        if calibrationStage != .idle && !isCalibrationPaused { return true }
+        if keepsAwakeWhileDischarging && decisionPhase == .discharging { return true }
+        if keepsAwakeUntilLimit && isCharging && percentage < upperLimit { return true }
+        return false
+    }
+}
+
+/// Manages a single `PreventUserIdleSystemSleep` IOKit power assertion owned by the helper daemon.
+public final class DaemonSleepAssertion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var assertionID: IOPMAssertionID = 0
+    private var isHeld = false
+
+    public init() {}
+
+    deinit {
+        release()
+    }
+
+    public var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isHeld
+    }
+
+    public func setActive(_ active: Bool, reason: String = "MacBatteryGuard active charging/calibration protection") {
+        lock.lock()
+        defer { lock.unlock() }
+        if active {
+            guard !isHeld else { return }
+            var id: IOPMAssertionID = 0
+            let kr = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                reason as CFString,
+                &id
+            )
+            if kr == kIOReturnSuccess {
+                assertionID = id
+                isHeld = true
+            }
+        } else {
+            releaseLocked()
+        }
+    }
+
+    public func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        releaseLocked()
+    }
+
+    private func releaseLocked() {
+        guard isHeld else { return }
+        IOPMAssertionRelease(assertionID)
+        assertionID = 0
+        isHeld = false
     }
 }

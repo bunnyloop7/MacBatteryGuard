@@ -7,11 +7,19 @@ public struct AgentAwakeStatus: Sendable, Equatable {
     public let isPreventingSleep: Bool
     /// True while closing the lid does not put the Mac to sleep either.
     public let isHoldingLid: Bool
+    /// True while display dimming/sleep is also prevented (`caffeinate -d`).
+    public let isKeepingDisplayAwake: Bool
 
-    public init(workingAgents: [String] = [], isPreventingSleep: Bool = false, isHoldingLid: Bool = false) {
+    public init(
+        workingAgents: [String] = [],
+        isPreventingSleep: Bool = false,
+        isHoldingLid: Bool = false,
+        isKeepingDisplayAwake: Bool = false
+    ) {
         self.workingAgents = workingAgents
         self.isPreventingSleep = isPreventingSleep
         self.isHoldingLid = isHoldingLid
+        self.isKeepingDisplayAwake = isKeepingDisplayAwake
     }
 }
 
@@ -331,6 +339,7 @@ public enum ProcessInspector {
 public final class AgentAwakeGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var caffeinateProcess: Process?
+    private var caffeinateKeepsDisplay = false
     private var lidProcess: Process?
     /// Keeps macOS from slowing down this app's timer, which ends the session and watches the battery.
     private var activity: NSObjectProtocol?
@@ -349,15 +358,18 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         workingAgents: [String],
         forceAwake: Bool = false,
         holdLid: Bool = false,
+        keepDisplayAwake: Bool = false,
+        isLidClosedWithoutExternalDisplay: Bool = false,
         now: Date = Date()
     ) -> AgentAwakeStatus {
         lock.lock()
         defer { lock.unlock() }
 
         let session = settings.session.flatMap { $0.isExpired(at: now) ? nil : $0 }
+        let wantsDisplay = (keepDisplayAwake || session?.keepsDisplayAwake == true) && !isLidClosedWithoutExternalDisplay
         if forceAwake || session != nil || !workingAgents.isEmpty {
             lastActivityTime = now
-            ensureCaffeinateRunningLocked()
+            ensureCaffeinateRunningLocked(keepDisplay: wantsDisplay)
         } else if let last = lastActivityTime {
             if now.timeIntervalSince(last) >= Double(max(0, settings.graceSeconds)) {
                 stopCaffeinateLocked()
@@ -373,10 +385,12 @@ public final class AgentAwakeGuard: @unchecked Sendable {
             stopLidHoldLocked()
         }
 
+        let running = caffeinateProcess?.isRunning == true
         return AgentAwakeStatus(
             workingAgents: workingAgents,
-            isPreventingSleep: caffeinateProcess?.isRunning == true,
-            isHoldingLid: lidProcess?.isRunning == true
+            isPreventingSleep: running,
+            isHoldingLid: lidProcess?.isRunning == true,
+            isKeepingDisplayAwake: running && caffeinateKeepsDisplay
         )
     }
 
@@ -387,23 +401,30 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         stopLidHoldLocked()
     }
 
-    private func ensureCaffeinateRunningLocked() {
+    private func ensureCaffeinateRunningLocked(keepDisplay: Bool) {
         if let proc = caffeinateProcess, proc.isRunning {
-            return
+            if caffeinateKeepsDisplay == keepDisplay {
+                return
+            }
+            proc.terminate()
+            proc.waitUntilExit()
+            caffeinateProcess = nil
         }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
         // -i (prevent idle system sleep), -m (prevent disk sleep), -s (prevent system sleep on AC).
-        // Deliberately omits -d so the screen can still turn off black.
+        // Includes -d only when explicitly requested and not running with lid closed without an external display.
         // -w ends caffeinate with this app, even after a crash.
-        proc.arguments = ["-ims", "-w", "\(getpid())"]
+        proc.arguments = [keepDisplay ? "-dims" : "-ims", "-w", "\(getpid())"]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             caffeinateProcess = proc
+            caffeinateKeepsDisplay = keepDisplay
         } catch {
             caffeinateProcess = nil
+            caffeinateKeepsDisplay = false
         }
         if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(
@@ -420,6 +441,7 @@ public final class AgentAwakeGuard: @unchecked Sendable {
             }
             caffeinateProcess = nil
         }
+        caffeinateKeepsDisplay = false
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
             self.activity = nil

@@ -41,6 +41,7 @@ public enum AlertKind: String, Codable, Sendable, CaseIterable {
     case calibrationDue
     case calibrationComplete
     case slowCharger
+    case highEnergyApp
     case awakeEnded
     case schedule
 }
@@ -134,6 +135,14 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
     public var awakeWatchedAppBundleIDs: [String] = []
     public var awakeCPUThresholdPercent = 0
     public var awakeCPUSustainSeconds = 30
+    public var awakeOnActiveAudio = false
+    public var awakeOnExternalDisplay = false
+
+    public var highEnergyAlertWatts = 25.0
+
+    public var coldGuardEnabled = false
+    public var coldPauseC = 5.0
+    public var coldResumeC = 8.0
 
     public init() {}
 
@@ -193,6 +202,12 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
         let rawCPU = read(.awakeCPUThresholdPercent, base.awakeCPUThresholdPercent)
         awakeCPUThresholdPercent = rawCPU <= 0 ? 0 : min(80, max(20, rawCPU))
         awakeCPUSustainSeconds = min(300, max(5, read(.awakeCPUSustainSeconds, base.awakeCPUSustainSeconds)))
+        awakeOnActiveAudio = read(.awakeOnActiveAudio, base.awakeOnActiveAudio)
+        awakeOnExternalDisplay = read(.awakeOnExternalDisplay, base.awakeOnExternalDisplay)
+        highEnergyAlertWatts = min(60.0, max(15.0, read(.highEnergyAlertWatts, base.highEnergyAlertWatts)))
+        coldGuardEnabled = read(.coldGuardEnabled, base.coldGuardEnabled)
+        coldPauseC = min(12.0, max(0.0, read(.coldPauseC, base.coldPauseC)))
+        coldResumeC = min(18.0, max(coldPauseC + 1.0, read(.coldResumeC, base.coldResumeC)))
     }
 
     /// Whether Low Power Mode should be on now, or nil when the app leaves it alone.

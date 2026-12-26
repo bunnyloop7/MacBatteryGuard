@@ -51,6 +51,9 @@ public struct DaemonStatusPayload: Codable, Sendable {
     public let chargeHoldDriftWarning: Bool
     public let settingsRevision: Int
     public let daemonEpoch: String
+    public let executedScheduleKeys: [String]
+    public let calibrationStallWarning: Bool
+    public let isColdPaused: Bool
 
     public init(
         daemonVersion: String,
@@ -70,7 +73,10 @@ public struct DaemonStatusPayload: Codable, Sendable {
         isCalibrationPaused: Bool = false,
         chargeHoldDriftWarning: Bool = false,
         settingsRevision: Int = 0,
-        daemonEpoch: String = ""
+        daemonEpoch: String = "",
+        executedScheduleKeys: [String] = [],
+        calibrationStallWarning: Bool = false,
+        isColdPaused: Bool = false
     ) {
         self.daemonVersion = daemonVersion
         self.isRunningAsRoot = isRunningAsRoot
@@ -91,6 +97,9 @@ public struct DaemonStatusPayload: Codable, Sendable {
         self.chargeHoldDriftWarning = chargeHoldDriftWarning
         self.settingsRevision = settingsRevision
         self.daemonEpoch = daemonEpoch
+        self.executedScheduleKeys = executedScheduleKeys
+        self.calibrationStallWarning = calibrationStallWarning
+        self.isColdPaused = isColdPaused
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,6 +123,9 @@ public struct DaemonStatusPayload: Codable, Sendable {
         chargeHoldDriftWarning = (try? box.decodeIfPresent(Bool.self, forKey: .chargeHoldDriftWarning)) ?? false
         settingsRevision = (try? box.decodeIfPresent(Int.self, forKey: .settingsRevision)) ?? 0
         daemonEpoch = (try? box.decodeIfPresent(String.self, forKey: .daemonEpoch)) ?? ""
+        executedScheduleKeys = (try? box.decodeIfPresent([String].self, forKey: .executedScheduleKeys)) ?? []
+        calibrationStallWarning = (try? box.decodeIfPresent(Bool.self, forKey: .calibrationStallWarning)) ?? false
+        isColdPaused = (try? box.decodeIfPresent(Bool.self, forKey: .isColdPaused)) ?? false
     }
 }
 

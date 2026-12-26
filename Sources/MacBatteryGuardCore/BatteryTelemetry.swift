@@ -80,6 +80,8 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
     public let lifetimeMaxVoltageV: Double?
     public let smcBatteryPowerW: Double?
     public let notChargingReason: UInt64?
+    /// Explicit sensor validity flag so real <=0°C readings are distinguished from unreadable sensors.
+    public let temperatureValid: Bool?
 
     public init(
         percentage: Int,
@@ -108,7 +110,8 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         lifetimeMinVoltageV: Double? = nil,
         lifetimeMaxVoltageV: Double? = nil,
         smcBatteryPowerW: Double? = nil,
-        notChargingReason: UInt64? = nil
+        notChargingReason: UInt64? = nil,
+        temperatureValid: Bool? = nil
     ) {
         self.percentage = percentage
         self.isCharging = isCharging
@@ -137,6 +140,12 @@ public struct BatterySnapshot: Codable, Sendable, Equatable {
         self.lifetimeMaxVoltageV = lifetimeMaxVoltageV
         self.smcBatteryPowerW = smcBatteryPowerW
         self.notChargingReason = notChargingReason
+        self.temperatureValid = temperatureValid
+    }
+
+    public var isTemperatureValid: Bool {
+        if let temperatureValid { return temperatureValid }
+        return temperatureC > -40.0 && temperatureC < 95.0 && temperatureC != 0.0
     }
 
     public var parsedNotChargingReason: NotChargingReason? {
@@ -224,16 +233,22 @@ public struct BatteryTelemetryReader: Sendable {
 
         let rawTemp = dict["Temperature"] as? Int ?? 0
         let temperatureC: Double
+        let temperatureValid: Bool
         if rawTemp > 20_000 {
             temperatureC = (Double(rawTemp) / 100.0) - 273.15
+            temperatureValid = temperatureC > -40.0 && temperatureC < 95.0
         } else if rawTemp > 10_000 {
             temperatureC = (Double(rawTemp) / 10.0) - 273.15
+            temperatureValid = temperatureC > -40.0 && temperatureC < 95.0
         } else if rawTemp > 0 {
             temperatureC = Double(rawTemp) / 100.0
+            temperatureValid = temperatureC > -40.0 && temperatureC < 95.0
         } else if let smcTemp = (smc ?? SMCClient()).readBatteryTemperatureC() {
             temperatureC = smcTemp
+            temperatureValid = smcTemp > -40.0 && smcTemp < 95.0
         } else {
             temperatureC = 0.0
+            temperatureValid = false
         }
 
         let voltageMV = dict["Voltage"] as? Int ?? 0
@@ -325,7 +340,8 @@ public struct BatteryTelemetryReader: Sendable {
             lifetimeMinVoltageV: lifetime.minVoltageV,
             lifetimeMaxVoltageV: lifetime.maxVoltageV,
             smcBatteryPowerW: smcBatteryPowerW,
-            notChargingReason: notChargingReason
+            notChargingReason: notChargingReason,
+            temperatureValid: temperatureValid
         )
     }
 

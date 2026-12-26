@@ -22,6 +22,14 @@ public enum AutomationAction: Codable, Sendable, Hashable {
     public static let topUpTargetRange = 55...100
     public static let dischargeRange = 20...95
 
+    /// True for actions that can be executed directly by the background helper daemon when the GUI is closed.
+    public var isDaemonExecutable: Bool {
+        switch self {
+        case .keepAwake, .allowSleep: return false
+        default: return true
+        }
+    }
+
     /// Reads `macbatteryguard://limit/85` and the like. Anything unknown or out of range is refused.
     public init?(url: URL) {
         guard url.scheme?.lowercased() == "macbatteryguard", let name = url.host?.lowercased() else { return nil }
@@ -98,9 +106,115 @@ public struct ScheduleRule: Codable, Sendable, Equatable, Identifiable {
         }.min()
     }
 
+    /// Returns the scheduled fire date when the rule's time came between two checks and is not too long ago.
+    public func dueFireDate(since last: Date, now: Date, calendar: Calendar = .current) -> Date? {
+        let start = max(last, now.addingTimeInterval(-Self.grace))
+        guard let fire = nextRun(after: start, calendar: calendar), fire <= now else { return nil }
+        return fire
+    }
+
     /// True when the rule's time came between two checks and is not too long ago.
     public func isDue(since last: Date, now: Date, calendar: Calendar = .current) -> Bool {
-        let start = max(last, now.addingTimeInterval(-Self.grace))
-        return nextRun(after: start, calendar: calendar).map { $0 <= now } ?? false
+        dueFireDate(since: last, now: now, calendar: calendar) != nil
+    }
+}
+
+/// Idempotent execution ledger keyed by `(ruleID, scheduledMinute)` so the menu bar app and
+/// background helper daemon never execute the same scheduled occurrence twice.
+public struct ScheduleExecutionLedger: Codable, Sendable, Equatable {
+    public static let retentionSeconds: TimeInterval = 48 * 3600
+
+    public var lastCheckedAt: Date?
+    public var entries: [String: Date]
+
+    public init(lastCheckedAt: Date? = nil, entries: [String: Date] = [:]) {
+        self.lastCheckedAt = lastCheckedAt
+        self.entries = entries
+    }
+
+    public static func key(ruleID: UUID, scheduledAt: Date) -> String {
+        let minuteEpoch = Int(floor(scheduledAt.timeIntervalSince1970 / 60.0))
+        return "\(ruleID.uuidString)@\(minuteEpoch)"
+    }
+
+    public func contains(_ key: String) -> Bool {
+        entries[key] != nil
+    }
+
+    public func hasExecuted(ruleID: UUID, scheduledAt: Date) -> Bool {
+        contains(Self.key(ruleID: ruleID, scheduledAt: scheduledAt))
+    }
+
+    public func hasAnyExecution(for ruleID: UUID) -> Bool {
+        let prefix = "\(ruleID.uuidString)@"
+        return entries.keys.contains { $0.hasPrefix(prefix) }
+    }
+
+    public mutating func record(key: String, at now: Date = Date()) {
+        entries[key] = now
+        prune(now: now)
+    }
+
+    public mutating func record(ruleID: UUID, scheduledAt: Date, at now: Date = Date()) {
+        record(key: Self.key(ruleID: ruleID, scheduledAt: scheduledAt), at: now)
+    }
+
+    public mutating func merge(keys: [String], at now: Date = Date()) -> Bool {
+        var changed = false
+        for key in keys where entries[key] == nil {
+            entries[key] = now
+            changed = true
+        }
+        if changed { prune(now: now) }
+        return changed
+    }
+
+    public mutating func prune(now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
+        entries = entries.filter { $0.value >= cutoff }
+    }
+
+    public func activeKeys(now: Date = Date()) -> [String] {
+        let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
+        return entries.filter { $0.value >= cutoff }.keys.sorted()
+    }
+}
+
+public final class ScheduleLedgerStore: Sendable {
+    public static let daemonDefaultPath = "/Library/Application Support/MacBatteryGuard/daemon-schedule-ledger.json"
+
+    public let fileURL: URL
+
+    public init(fileURL: URL? = nil) {
+        if let fileURL {
+            self.fileURL = fileURL
+        } else {
+            let appSupport = FileManager.default.urls(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask
+            ).first!
+            self.fileURL = appSupport
+                .appendingPathComponent("MacBatteryGuard", isDirectory: true)
+                .appendingPathComponent("schedule-ledger.json")
+        }
+    }
+
+    public func load() -> ScheduleExecutionLedger {
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return ScheduleExecutionLedger()
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(ScheduleExecutionLedger.self, from: data)) ?? ScheduleExecutionLedger()
+    }
+
+    public func save(_ ledger: ScheduleExecutionLedger) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(ledger)
+        try data.write(to: fileURL, options: .atomic)
     }
 }

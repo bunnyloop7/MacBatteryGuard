@@ -171,6 +171,8 @@ struct SettingsTab: View {
                 Toggle(l.pauseWithoutApp, isOn: vm.binding(\.extra.pausesChargingWithoutApp))
                     .help(l.helpPauseNoApp)
             }
+            Toggle(l.coldGuardToggle, isOn: vm.binding(\.extra.coldGuardEnabled))
+                .help(l.helpColdGuard)
             Toggle(
                 l.autoCalToggle(vm.settings.effectivePolicy.calibrationIntervalDays),
                 isOn: Binding(
@@ -335,6 +337,11 @@ struct SettingsTab: View {
                             Text(l.tempOrAbove(vm.formatTemperature($0, decimals: 0))).tag($0)
                         }
                     }
+                    Picker(l.alertHighEnergyThreshold, selection: vm.binding(\.extra.highEnergyAlertWatts)) {
+                        ForEach([15.0, 20.0, 25.0, 30.0, 40.0], id: \.self) {
+                            Text(String(format: "≥ %.0fW", $0)).tag($0)
+                        }
+                    }
                     Button(l.openMacNotifSettings) { SystemShortcuts.openNotificationSettings() }
                         .buttonStyle(.link)
                         .font(.caption2)
@@ -355,6 +362,8 @@ struct SettingsTab: View {
             return "\(l.alertTitle(kind)) (\(l.percentOrLess(vm.settings.extra.lowBatteryAlertLevel)))"
         case .hot:
             return "\(l.alertTitle(kind)) (\(l.tempOrAbove(vm.formatTemperature(vm.settings.extra.hotAlertC, decimals: 0))))"
+        case .highEnergyApp:
+            return "\(l.alertTitle(kind)) (≥ \(Int(vm.settings.extra.highEnergyAlertWatts))W)"
         default:
             return l.alertTitle(kind)
         }

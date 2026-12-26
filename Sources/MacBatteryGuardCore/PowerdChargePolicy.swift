@@ -1,22 +1,207 @@
+import Darwin
 import Foundation
+import notify
+
+public enum PowerdLimitReading: Sendable, Equatable {
+    case enforced(Int)
+    case noneActive
+    case unknown
+
+    public var limit: Int? {
+        if case .enforced(let value) = self { return value }
+        return nil
+    }
+}
 
 public enum PowerdChargePolicy {
     public static let defaultPlistPath = "/Library/Preferences/com.apple.powerd.charging.plist"
+    public static let fullChargeOverrideNotification = "com.apple.system.powersources.chargingtofulloverride"
 
-    public static func enforcedLimit(plistPath: String = defaultPlistPath) -> Int? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: plistPath)) else { return nil }
-        return enforcedLimit(plistData: data)
+    private final class PmsetCache: @unchecked Sendable {
+        static let shared = PmsetCache()
+        private let lock = NSLock()
+        private var cached: (bootUUID: String?, plistMtime: TimeInterval?, checkedAt: Date, reading: PowerdLimitReading)?
+        private let minTTL: TimeInterval = 30
+
+        func get(
+            bootUUID: String?,
+            plistMtime: TimeInterval?,
+            now: Date = Date(),
+            fetch: () -> PowerdLimitReading
+        ) -> PowerdLimitReading {
+            lock.lock()
+            if let entry = cached,
+               entry.bootUUID == bootUUID,
+               entry.plistMtime == plistMtime,
+               now.timeIntervalSince(entry.checkedAt) < minTTL {
+                lock.unlock()
+                return entry.reading
+            }
+            lock.unlock()
+
+            let fresh = fetch()
+            lock.lock()
+            cached = (bootUUID: bootUUID, plistMtime: plistMtime, checkedAt: now, reading: fresh)
+            lock.unlock()
+            return fresh
+        }
+
+        func invalidate() {
+            lock.lock()
+            cached = nil
+            lock.unlock()
+        }
     }
 
-    public static func enforcedLimit(plistData: Data) -> Int? {
+    public static func currentBootSessionUUID() -> String? {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1, size <= 256 else {
+            return nil
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else {
+            return nil
+        }
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        let uuid = String(bytes: bytes, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return uuid?.isEmpty == true ? nil : uuid
+    }
+
+    public static func isFullChargeOverrideActive() -> Bool {
+        var token: Int32 = 0
+        guard notify_register_check(fullChargeOverrideNotification, &token) == NOTIFY_STATUS_OK else {
+            return false
+        }
+        defer { notify_cancel(token) }
+        var state: UInt64 = 0
+        guard notify_get_state(token, &state) == NOTIFY_STATUS_OK else {
+            return false
+        }
+        return state != 0
+    }
+
+    public static func invalidateCache() {
+        PmsetCache.shared.invalidate()
+    }
+
+    public static func enforcedLimit(plistPath: String = defaultPlistPath) -> Int? {
+        readEnforcedLimit(plistPath: plistPath, allowPmsetFallback: plistPath == defaultPlistPath).limit
+    }
+
+    public static func readEnforcedLimit(
+        plistPath: String = defaultPlistPath,
+        allowPmsetFallback: Bool = true
+    ) -> PowerdLimitReading {
+        let bootUUID = currentBootSessionUUID()
+        var plistMtime: TimeInterval?
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: plistPath),
+           let mod = attrs[.modificationDate] as? Date {
+            plistMtime = mod.timeIntervalSince1970
+        }
+
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: plistPath)) {
+            let plistReading = readPlist(plistData: data, currentBootSessionUUID: bootUUID)
+            if plistReading != .unknown {
+                return plistReading
+            }
+        }
+
+        guard allowPmsetFallback else { return .unknown }
+        return PmsetCache.shared.get(bootUUID: bootUUID, plistMtime: plistMtime) {
+            livePmsetReading()
+        }
+    }
+
+    public static func livePmsetReading() -> PowerdLimitReading {
+        guard let output = runPmsetBattLimit() else { return .unknown }
+        return parsePmsetBattLimit(output)
+    }
+
+    private static func runPmsetBattLimit() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["-g", "battlimit"]
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "C"
+        process.environment = env
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func parsePmsetBattLimit(_ output: String) -> PowerdLimitReading {
+        guard output.utf8.count <= 64 * 1024 else { return .unknown }
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "No battery level limits set" {
+            return .noneActive
+        }
+        guard trimmed.hasPrefix("Battery level limits:") else { return .unknown }
+        let body = trimmed.dropFirst("Battery level limits:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasPrefix("("), body.hasSuffix(")") else { return .unknown }
+        let inner = String(body.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        if inner.isEmpty { return .noneActive }
+
+        var limits: [Int] = []
+        var sawRow = false
+        var cursor = inner.startIndex
+        while let open = inner[cursor...].firstIndex(of: "{") {
+            guard let close = inner[open...].firstIndex(of: "}") else { return .unknown }
+            sawRow = true
+            let block = String(inner[inner.index(after: open)..<close])
+            var fields: [String: String] = [:]
+            for part in block.split(separator: ";") {
+                let line = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty { continue }
+                guard let eq = line.firstIndex(of: "=") else { return .unknown }
+                let key = line[..<eq].trimmingCharacters(in: .whitespacesAndNewlines)
+                var val = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if val.hasPrefix("\""), val.hasSuffix("\""), val.count >= 2 {
+                    val = String(val.dropFirst().dropLast())
+                }
+                guard !key.isEmpty, !val.isEmpty, fields[key] == nil else { return .unknown }
+                fields[key] = val
+            }
+            guard let termStr = fields["Terminated"], let terminated = Int(termStr), (0...1).contains(terminated),
+                  let socStr = fields["chargeSocLimitSoc"], let soc = Int(socStr), (1...100).contains(soc),
+                  let reason = fields["chargeSocLimitReason"], !reason.isEmpty else {
+                return .unknown
+            }
+            if reason == "manualChargeLimit" && terminated == 0 {
+                limits.append(soc)
+            }
+            cursor = inner.index(after: close)
+        }
+        guard sawRow else { return .unknown }
+        return limits.min().map(PowerdLimitReading.enforced) ?? .noneActive
+    }
+
+    public static func enforcedLimit(plistData: Data, currentBootSessionUUID: String? = nil) -> Int? {
+        readPlist(plistData: plistData, currentBootSessionUUID: currentBootSessionUUID).limit
+    }
+
+    public static func readPlist(plistData: Data, currentBootSessionUUID: String? = nil) -> PowerdLimitReading {
         guard let raw = try? PropertyListSerialization.propertyList(
             from: plistData, options: [], format: nil
         ) as? [String: Any] else {
-            return nil
+            return .unknown
+        }
+
+        if let storedBoot = raw["bootSessionUUID"] {
+            guard let storedBootStr = storedBoot as? String, !storedBootStr.isEmpty else {
+                return .unknown
+            }
+            if let expectedBoot = currentBootSessionUUID, storedBootStr != expectedBoot {
+                return .unknown
+            }
         }
 
         if let policiesData = raw["policies"] as? Data {
-            return extractLimit(fromArchiveData: policiesData)
+            return extractLimitReading(fromArchiveData: policiesData)
         }
         if let policiesArray = raw["policies"] as? [Any] {
             var limits: [Int] = []
@@ -27,24 +212,34 @@ public enum PowerdChargePolicy {
                     limits.append(limit)
                 }
             }
-            return limits.min()
+            return limits.min().map(PowerdLimitReading.enforced) ?? .noneActive
         }
         if let objects = raw["$objects"] as? [Any] {
-            return extractLimit(fromObjects: objects)
+            return extractLimit(fromObjects: objects).map(PowerdLimitReading.enforced) ?? .noneActive
         }
-        return socLimit(in: raw)
+        if let limit = socLimit(in: raw) {
+            return .enforced(limit)
+        }
+        return raw["soclimit"] != nil ? .noneActive : .unknown
     }
 
-    private static func extractLimit(fromArchiveData data: Data) -> Int? {
+    private static func extractLimitReading(fromArchiveData data: Data) -> PowerdLimitReading {
         guard let archived = try? PropertyListSerialization.propertyList(
             from: data, options: [], format: nil
         ) as? [String: Any] else {
-            return nil
+            return .unknown
         }
         if let objects = archived["$objects"] as? [Any] {
-            return extractLimit(fromObjects: objects)
+            return extractLimit(fromObjects: objects).map(PowerdLimitReading.enforced) ?? .noneActive
         }
-        return socLimit(in: archived)
+        if let limit = socLimit(in: archived) {
+            return .enforced(limit)
+        }
+        return archived["soclimit"] != nil ? .noneActive : .unknown
+    }
+
+    private static func extractLimit(fromArchiveData data: Data) -> Int? {
+        extractLimitReading(fromArchiveData: data).limit
     }
 
     private static func extractLimit(fromObjects objects: [Any]) -> Int? {
