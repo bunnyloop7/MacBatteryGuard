@@ -15,24 +15,97 @@ public enum LongevityPreset: String, Codable, Sendable, CaseIterable, Hashable {
 
 /// Sleep prevention the user switched on by hand.
 public struct AwakeSession: Codable, Sendable, Equatable {
+    /// Stable identifier for ownership checks (`awake stop --session <id>`). Optional for backward compatibility.
+    public var id: String?
     /// nil keeps the Mac awake until the user stops it.
     public var until: Date?
     public var includesLid: Bool
     /// When true, also prevents display sleep (`caffeinate -d`) while the lid is open or on an external display.
     public var keepDisplayAwake: Bool?
+    /// Experimental: when true together with `keepDisplayAwake`, keeps display assertion active with lid closed
+    /// and attempts to dim the lone built-in panel to 0%.
+    public var allowClosedLidDisplay: Bool?
 
     public static let hourRange = 1...12
+    public static let maxMinutes = 12 * 60
 
-    public init(until: Date? = nil, includesLid: Bool = true, keepDisplayAwake: Bool? = nil) {
+    public init(
+        id: String? = UUID().uuidString,
+        until: Date? = nil,
+        includesLid: Bool = true,
+        keepDisplayAwake: Bool? = nil,
+        allowClosedLidDisplay: Bool? = nil
+    ) {
+        self.id = id
         self.until = until
         self.includesLid = includesLid
         self.keepDisplayAwake = keepDisplayAwake
+        self.allowClosedLidDisplay = allowClosedLidDisplay
     }
 
+    public var effectiveID: String { id ?? "legacy" }
     public var keepsDisplayAwake: Bool { keepDisplayAwake ?? false }
+    public var allowsClosedLidDisplay: Bool { allowClosedLidDisplay ?? false }
 
     public func isExpired(at now: Date) -> Bool {
         until.map { now >= $0 } ?? false
+    }
+
+    /// Creates or monotonically extends a shared manual session without shortening its deadline
+    /// or downgrading existing display / closed-lid flags.
+    public static func mergeEnsure(
+        existing: AwakeSession?,
+        requestedMinutes: Int?,
+        requestedKeepDisplay: Bool? = nil,
+        requestedClosedLidDisplay: Bool? = nil,
+        now: Date = Date()
+    ) -> (session: AwakeSession, changed: Bool) {
+        let clampedMinutes = requestedMinutes.map { max(1, min(Self.maxMinutes, $0)) }
+        let wantsClosedLidDisplay = requestedClosedLidDisplay == true
+        let wantsDisplay = (requestedKeepDisplay == true) || wantsClosedLidDisplay
+
+        guard var current = existing, !current.isExpired(at: now) else {
+            let fresh = AwakeSession(
+                id: UUID().uuidString,
+                until: clampedMinutes.map { now.addingTimeInterval(Double($0) * 60) },
+                includesLid: true,
+                keepDisplayAwake: wantsDisplay ? true : nil,
+                allowClosedLidDisplay: wantsClosedLidDisplay ? true : nil
+            )
+            return (fresh, true)
+        }
+
+        var changed = false
+        if current.id == nil {
+            current.id = UUID().uuidString
+            changed = true
+        }
+        if !current.includesLid {
+            current.includesLid = true
+            changed = true
+        }
+        if let existingUntil = current.until {
+            if let mins = clampedMinutes {
+                let target = now.addingTimeInterval(Double(mins) * 60)
+                if target > existingUntil {
+                    current.until = target
+                    changed = true
+                }
+            } else {
+                current.until = nil
+                changed = true
+            }
+        }
+        if wantsDisplay && !current.keepsDisplayAwake {
+            current.keepDisplayAwake = true
+            changed = true
+        }
+        if wantsClosedLidDisplay && !current.allowsClosedLidDisplay {
+            current.allowClosedLidDisplay = true
+            current.keepDisplayAwake = true
+            changed = true
+        }
+        return (current, changed)
     }
 
     /// Computes the next wall-clock occurrence of `hour:minute` strictly after `now` (today or tomorrow).

@@ -2144,5 +2144,324 @@ enum SelfTestRunner {
             "v0.3.1 #8: Cold Protection (sub-zero & invalid-sensor guard), BatteryHealthAnalysis, and legacy fixture decoding work",
             "\(dInvalid.phase) \(dSubZero.phase) \(dWarmed.phase) \(String(describing: analysis.healthChangePerMonth)) \(String(describing: analysis.estimatedRemainingCyclesTo80))"
         )
+
+        checkAwakeCLIAndSocketAndDimRecovery(check)
+    }
+
+    private final class FakeBrightnessDriver: DisplayBrightnessDriver, @unchecked Sendable {
+        private let lock = NSLock()
+        var brightness: Float?
+        var uuid: String?
+        var allowSet = true
+        var setCalls: [Float] = []
+
+        init(brightness: Float? = 0.65, uuid: String? = "BUILTIN-UUID-1") {
+            self.brightness = brightness
+            self.uuid = uuid
+        }
+
+        func getBrightness(displayID: UInt32) -> Float? {
+            lock.lock(); defer { lock.unlock() }
+            return brightness
+        }
+
+        func setBrightness(displayID: UInt32, value: Float) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard allowSet else { return false }
+            setCalls.append(value)
+            brightness = value
+            return true
+        }
+
+        func displayUUID(displayID: UInt32) -> String? {
+            lock.lock(); defer { lock.unlock() }
+            return uuid
+        }
+    }
+
+    private static func checkAwakeCLIAndSocketAndDimRecovery(_ check: (Bool, String, String) -> Void) {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // v0.3.1 #9: AwakeSession.mergeEnsure monotonicity, sessionId stability, and CLI parsing
+        let (s1, c1) = AwakeSession.mergeEnsure(
+            existing: nil,
+            requestedMinutes: 60,
+            requestedKeepDisplay: false,
+            requestedClosedLidDisplay: false,
+            now: t0
+        )
+        let (s2, c2) = AwakeSession.mergeEnsure(
+            existing: s1,
+            requestedMinutes: 30, // shorter -> must NOT shorten!
+            requestedKeepDisplay: false,
+            requestedClosedLidDisplay: false,
+            now: t0.addingTimeInterval(60)
+        )
+        let (s3, c3) = AwakeSession.mergeEnsure(
+            existing: s2,
+            requestedMinutes: 120, // longer + upgrade display
+            requestedKeepDisplay: true,
+            requestedClosedLidDisplay: false,
+            now: t0.addingTimeInterval(60)
+        )
+        let (s4, c4) = AwakeSession.mergeEnsure(
+            existing: s3,
+            requestedMinutes: 60, // shorter + lower display -> must NOT downgrade either!
+            requestedKeepDisplay: false,
+            requestedClosedLidDisplay: false,
+            now: t0.addingTimeInterval(120)
+        )
+        let (s5, c5) = AwakeSession.mergeEnsure(
+            existing: s4,
+            requestedMinutes: nil, // forever upgrade + closed-lid display upgrade
+            requestedKeepDisplay: false,
+            requestedClosedLidDisplay: true,
+            now: t0.addingTimeInterval(180)
+        )
+        let (s6, c6) = AwakeSession.mergeEnsure(
+            existing: s5,
+            requestedMinutes: 120, // forever must stay forever
+            requestedKeepDisplay: false,
+            requestedClosedLidDisplay: false,
+            now: t0.addingTimeInterval(240)
+        )
+        let parseStatus = DaemonCLICommand.parse(["awake", "status", "--json"])
+        let parseEnsure = DaemonCLICommand.parse(["awake", "ensure", "2h", "--display", "--json"])
+        let parseForever = DaemonCLICommand.parse(["awake", "start", "forever", "--closed-lid-display"])
+        let parseStopSession = DaemonCLICommand.parse(["awake", "stop", "--session", "abc-123", "--json"])
+        let parsePreflight = DaemonCLICommand.parse(["awake", "preflight", "--json"])
+        let parseSchema = DaemonCLICommand.parse(["awake", "schema"])
+        let parseBadDur: Bool = {
+            if case .failure = DaemonCLICommand.parse(["awake", "ensure", "99h"]) { return true }
+            return false
+        }()
+        check(
+            c1 && s1.id != nil && s1.until == t0.addingTimeInterval(3600)
+                && !c2 && s2.id == s1.id && s2.until == s1.until
+                && c3 && s3.id == s1.id && s3.keepsDisplayAwake && s3.until == t0.addingTimeInterval(60 + 7200)
+                && !c4 && s4.keepsDisplayAwake && s4.until == s3.until
+                && c5 && s5.until == nil && s5.allowsClosedLidDisplay && s5.keepsDisplayAwake
+                && !c6 && s6.until == nil && s6.allowsClosedLidDisplay
+                && parseStatus == .success(.awake(.status, json: true))
+                && parseEnsure == .success(.awake(.ensure(minutes: 120, keepDisplayAwake: true, allowClosedLidDisplay: nil), json: true))
+                && parseForever == .success(.awake(.start(minutes: nil, keepDisplayAwake: true, allowClosedLidDisplay: true), json: false))
+                && parseStopSession == .success(.awake(.stop(sessionId: "abc-123", force: false), json: true))
+                && parsePreflight == .success(.awake(.preflight, json: true))
+                && parseSchema == .success(.awake(.schema, json: true))
+                && parseBadDur,
+            "v0.3.1 #9: AwakeSession.mergeEnsure monotonicity (timer/display/closed-lid) and Awake CLI parser work",
+            "c1=\(c1) c2=\(c2) c3=\(c3) c4=\(c4) c5=\(c5) c6=\(c6)"
+        )
+
+        // v0.3.1 #10: AwakePreflightPayload evaluation & AppVersion SemVer comparison
+        let readyStatus = AwakeStatusPayload(
+            active: true, protected: true, isHoldingLid: true, isKeepingDisplayAwake: false,
+            allowsClosedLidDisplay: false, lastDimStatus: .idle, manualSessionActive: true,
+            sessionId: "sess-1", endsAt: t0.addingTimeInterval(3600), workingAgents: [],
+            customTriggersActive: false, lidClosed: false, hasExternalDisplay: false,
+            onACPower: true, batteryPercentage: 80, batteryTemperatureC: 31.0,
+            lowBatteryCutoff: 20, safetyAutoStop: true, stopOnUnplug: false,
+            safetyBlocker: nil, conflicts: [], appVersion: "0.3.1"
+        )
+        let blockedStatus = AwakeStatusPayload(
+            active: false, protected: false, isHoldingLid: false, isKeepingDisplayAwake: false,
+            allowsClosedLidDisplay: false, lastDimStatus: .idle, manualSessionActive: false,
+            sessionId: nil, endsAt: nil, workingAgents: [], customTriggersActive: false,
+            lidClosed: true, hasExternalDisplay: false, onACPower: false,
+            batteryPercentage: 15, batteryTemperatureC: 31.0, lowBatteryCutoff: 20,
+            safetyAutoStop: true, stopOnUnplug: false, safetyBlocker: "LOW_BATTERY",
+            conflicts: ["AlDente"], appVersion: "0.3.1"
+        )
+        let preReady = AwakePreflightPayload.evaluate(status: readyStatus)
+        let preBlocked = AwakePreflightPayload.evaluate(status: blockedStatus)
+        check(
+            preReady.readyToCloseLid && preReady.blockers.isEmpty
+                && !preBlocked.readyToCloseLid
+                && preBlocked.blockers.contains("ALREADY_CLOSED")
+                && preBlocked.blockers.contains("LOW_BATTERY")
+                && preBlocked.blockers.contains("NOT_PROTECTED")
+                && preBlocked.blockers.contains("BATTERY_CONFLICT")
+                && AppVersion.compare(current: "0.3.0", latest: "v0.3.1") == .updateAvailable(latest: AppVersion(major: 0, minor: 3, patch: 1))
+                && AppVersion.compare(current: "1.0.0-beta.1", latest: "v1.0.0") == .updateAvailable(latest: AppVersion(major: 1, minor: 0, patch: 0))
+                && AppVersion.compare(current: "0.3.1", latest: "0.3.1") == .upToDate
+                && AppVersion.compare(current: "0.4.0", latest: "v0.3.1") == .aheadOfLatest
+                && AppVersion.parse("not-a-version") == nil,
+            "v0.3.1 #10: AwakePreflight blockers and AppVersion SemVer comparison work",
+            "ready=\(preReady.readyToCloseLid) blockers=\(preBlocked.blockers)"
+        )
+
+        // v0.3.1 #11: ClosedLidDimCoordinator recovery state machine (fake display + temp store)
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mbg-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let recoveryStore = DimRecoveryStore(fileURL: tmpDir.appendingPathComponent("dim-recovery.json"))
+        let fakeDriver = FakeBrightnessDriver(brightness: 0.72, uuid: "PANEL-A")
+        var dimmer = ClosedLidDimCoordinator(driver: fakeDriver, store: recoveryStore)
+
+        let extSkip = dimmer.dimBuiltinIfNeeded(displayID: 1, hasExternalDisplay: true, now: t0)
+        let dimConfirmed = dimmer.dimBuiltinIfNeeded(displayID: 1, hasExternalDisplay: false, now: t0)
+        let savedRecord = recoveryStore.load()
+        // Calling dim again while already at 0.0 must NOT overwrite originalBrightness!
+        _ = dimmer.dimBuiltinIfNeeded(displayID: 1, hasExternalDisplay: false, now: t0.addingTimeInterval(10))
+        let stillOriginal = recoveryStore.load()?.originalBrightness
+        // Simulate crash/reboot and new coordinator restoring while panel is still near zero
+        var startupDimmer = ClosedLidDimCoordinator(driver: fakeDriver, store: recoveryStore)
+        let restoredAfterCrash = startupDimmer.restoreIfNeeded(displayID: 1)
+        let brightnessAfterRestore = fakeDriver.brightness
+        let clearedAfterRestore = recoveryStore.load() == nil
+
+        // Second cycle: dim to 0, then user manually raises brightness to 0.5 -> restore must preserve user's 0.5
+        _ = startupDimmer.dimBuiltinIfNeeded(displayID: 1, hasExternalDisplay: false, now: t0.addingTimeInterval(20))
+        fakeDriver.brightness = 0.50
+        let restoredOverUser = startupDimmer.restoreIfNeeded(displayID: 1)
+        let userBrightnessPreserved = fakeDriver.brightness == 0.50 && recoveryStore.load() == nil
+
+        check(
+            extSkip == .skippedExternalDisplay
+                && dimConfirmed == .confirmed
+                && savedRecord?.originalBrightness == 0.72
+                && stillOriginal == 0.72
+                && restoredAfterCrash
+                && brightnessAfterRestore == 0.72
+                && clearedAfterRestore
+                && !restoredOverUser
+                && userBrightnessPreserved,
+            "v0.3.1 #11: ClosedLidDimCoordinator persists original brightness, recovers after restart, and preserves manual user adjustments",
+            "ext=\(extSkip) dim=\(dimConfirmed) orig=\(String(describing: stillOriginal)) restored=\(restoredAfterCrash) user=\(userBrightnessPreserved)"
+        )
+
+        // v0.3.1 #12: Real AppControlSocketServer Unix socket round-trip, live protection, stale recovery, oversized & truncated clients
+        let sockDir = "/tmp/mbg-st-\(getpid())-\(Int.random(in: 1000...9999))"
+        let sockPath = "\(sockDir)/app.sock"
+        defer { try? FileManager.default.removeItem(atPath: sockDir) }
+
+        var socketSuiteOK = false
+        var socketDetail = ""
+        do {
+            let server = try AppControlSocketServer(socketPath: sockPath)
+            try server.start { cmd, _, reply in
+                switch cmd {
+                case .awakeStatus:
+                    reply(AppControlResponse(ok: true, protected: true, status: readyStatus))
+                default:
+                    reply(AppControlResponse(ok: true, sessionId: "echo", changed: false, protected: true))
+                }
+            }
+            defer { server.stop() }
+
+            // 1. Normal round-trip
+            let client = AppControlIPCClient(socketPath: sockPath)
+            let resp = try client.send(.awakeStatus)
+
+            // 2. Second server must NOT clobber a live server's socket
+            var refusedLiveClobber = false
+            do {
+                let server2 = try AppControlSocketServer(socketPath: sockPath)
+                try server2.start { _, _, reply in reply(AppControlResponse(ok: false)) }
+                server2.stop()
+            } catch AppControlError.liveServerExists {
+                refusedLiveClobber = true
+            }
+
+            // 3. Oversized (>64KB) payload is cleanly rejected with PAYLOAD_TOO_LARGE
+            let oversizedResp: AppControlResponse? = {
+                let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+                guard fd >= 0 else { return nil }
+                defer { Darwin.close(fd) }
+                AppControlConstants.setNoSigPipe(fd)
+                AppControlConstants.configureTimeouts(fd, seconds: 2)
+                var addr = sockaddr_un()
+                addr.sun_family = sa_family_t(AF_UNIX)
+                let bytes = Array(sockPath.utf8)
+                withUnsafeMutableBytes(of: &addr.sun_path) { dest in
+                    for (i, b) in bytes.enumerated() { dest[i] = b }
+                    dest[bytes.count] = 0
+                }
+                let rc = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    }
+                }
+                guard rc == 0 else { return nil }
+                let big = Data(repeating: UInt8(ascii: "A"), count: AppControlConstants.maxRequestBytes + 128)
+                _ = big.withUnsafeBytes { raw in
+                    Darwin.write(fd, raw.baseAddress!, big.count)
+                }
+                Darwin.shutdown(fd, SHUT_WR)
+                var out = Data()
+                var buf = [UInt8](repeating: 0, count: 1024)
+                while true {
+                    let n = Darwin.read(fd, &buf, buf.count)
+                    if n > 0 { out.append(contentsOf: buf.prefix(n)) } else { break }
+                }
+                return try? JSONDecoder().decode(AppControlResponse.self, from: out)
+            }()
+
+            // 4. Abruptly disconnected truncated client does not wedge the server
+            do {
+                let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+                if fd >= 0 {
+                    var addr = sockaddr_un()
+                    addr.sun_family = sa_family_t(AF_UNIX)
+                    let bytes = Array(sockPath.utf8)
+                    withUnsafeMutableBytes(of: &addr.sun_path) { dest in
+                        for (i, b) in bytes.enumerated() { dest[i] = b }
+                        dest[bytes.count] = 0
+                    }
+                    let rc = withUnsafePointer(to: &addr) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                        }
+                    }
+                    if rc == 0 {
+                        let partial = Data("{\"awakeStatus\":".utf8)
+                        _ = partial.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, partial.count) }
+                    }
+                    Darwin.close(fd)
+                }
+            }
+            let afterTruncated = try client.send(.awakeStatus)
+
+            // 5. Stop server, create a stale socket file, and verify a new server recovers it cleanly
+            server.stop()
+            let staleFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            if staleFD >= 0 {
+                var addr = sockaddr_un()
+                addr.sun_family = sa_family_t(AF_UNIX)
+                let bytes = Array(sockPath.utf8)
+                withUnsafeMutableBytes(of: &addr.sun_path) { dest in
+                    for (i, b) in bytes.enumerated() { dest[i] = b }
+                    dest[bytes.count] = 0
+                }
+                _ = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.bind(staleFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                    }
+                }
+                Darwin.close(staleFD) // Leaves stale socket file behind (connect -> ECONNREFUSED)
+            }
+            let recoveredServer = try AppControlSocketServer(socketPath: sockPath)
+            try recoveredServer.start { _, _, reply in
+                reply(AppControlResponse(ok: true, protected: true, status: readyStatus))
+            }
+            defer { recoveredServer.stop() }
+            let recoveredResp = try client.send(.awakeStatus)
+
+            socketSuiteOK = resp.ok && resp.status?.sessionId == "sess-1"
+                && refusedLiveClobber
+                && oversizedResp?.errorCode == "PAYLOAD_TOO_LARGE"
+                && afterTruncated.ok
+                && recoveredResp.ok
+            socketDetail = "resp=\(resp.ok) noClobber=\(refusedLiveClobber) big=\(String(describing: oversizedResp?.errorCode)) afterTrunc=\(afterTruncated.ok) recov=\(recoveredResp.ok)"
+        } catch {
+            socketDetail = "error=\(error.localizedDescription)"
+        }
+        check(
+            socketSuiteOK,
+            "v0.3.1 #12: AppControlSocketServer round-trip, live-socket protection, >64KB rejection, truncated-client survival, and stale-socket recovery work",
+            socketDetail
+        )
     }
 }

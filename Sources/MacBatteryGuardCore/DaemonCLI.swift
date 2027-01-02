@@ -7,6 +7,16 @@ public enum CalibrationCLIAction: String, Sendable, Equatable {
     case cancel
 }
 
+public enum AwakeCLICommand: Sendable, Equatable {
+    case status
+    case ensure(minutes: Int?, keepDisplayAwake: Bool?, allowClosedLidDisplay: Bool?)
+    case start(minutes: Int?, keepDisplayAwake: Bool?, allowClosedLidDisplay: Bool?)
+    case stop(sessionId: String?, force: Bool)
+    case preflight
+    case display(keepDisplayAwake: Bool, allowClosedLidDisplay: Bool?)
+    case schema
+}
+
 public enum DaemonCLICommand: Sendable, Equatable {
     case serve
     case probe
@@ -23,6 +33,7 @@ public enum DaemonCLICommand: Sendable, Equatable {
     case resume(json: Bool)
     case calibrate(CalibrationCLIAction, json: Bool)
     case powerMode(PowerModeLevel, json: Bool)
+    case awake(AwakeCLICommand, json: Bool)
 
     public static let usageText = """
     usage: macbatteryguardd <command> [options]
@@ -34,7 +45,20 @@ public enum DaemonCLICommand: Sendable, Equatable {
       test-low-limit                    Briefly test 75% limit on macOS 27+ (sudo)
       release                           Restore standard macOS limit on uninstall
 
-    Local Control (via running helper, supports --json):
+    Awake Control (via running menu bar app; no root helper required):
+      awake status [--json]             Read-only awake, lid-hold, display & safety status
+      awake ensure <dur|forever> [--display] [--closed-lid-display] [--json]
+                                        Create or extend shared session (e.g. 30m, 2h, forever)
+      awake start <dur|forever> [--display] [--closed-lid-display] [--json]
+                                        Start a fresh session (refuses if one is already active)
+      awake stop [--session <id>] [--force] [--json]
+                                        Stop manual session (with --session, only if matching)
+      awake preflight [--json]          Read-only check immediately before closing the lid
+      awake display <on|off> [--closed-lid] [--json]
+                                        Toggle display awake (optional experimental closed-lid dim)
+      awake schema                      Print JSON command & exit-code contract
+
+    Battery Control (via running root helper, supports --json):
       status [--json]                   Show current battery & helper status
       limit <50-100> [--json]           Set manual charge limit
       auto [--json]                     Switch to Auto-Optimal mode
@@ -48,8 +72,132 @@ public enum DaemonCLICommand: Sendable, Equatable {
                                         Switch macOS Power Mode
     """
 
+    /// Parses durations like `15m`, `30m`, `2h`, `12h`, or `forever`/`inf` (`nil` = indefinite).
+    public static func parseAwakeDuration(_ raw: String) -> Result<Int?, DaemonCLIParseError> {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "forever" || lower == "inf" || lower == "indefinite" || lower == "∞" {
+            return .success(nil)
+        }
+        if lower.hasSuffix("m"), let mins = Int(lower.dropLast()), mins >= 1, mins <= AwakeSession.maxMinutes {
+            return .success(mins)
+        }
+        if lower.hasSuffix("h"), let hrs = Int(lower.dropLast()), AwakeSession.hourRange.contains(hrs) {
+            return .success(hrs * 60)
+        }
+        return .failure(.invalidValue("Duration must be <1-720>m, <1-12>h, or 'forever' (got '\(raw)')."))
+    }
+
+    private static func parseAwakeSubcommand(_ args: [String]) -> Result<DaemonCLICommand, DaemonCLIParseError> {
+        var json = false
+        var display = false
+        var closedLidDisplay = false
+        var force = false
+        var sessionId: String?
+        var positional: [String] = []
+
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "--json":
+                json = true
+            case "--display":
+                display = true
+            case "--closed-lid-display", "--closed-lid":
+                closedLidDisplay = true
+            case "--force":
+                force = true
+            case "--session":
+                guard i + 1 < args.count else {
+                    return .failure(.missingArgument("--session requires a session ID."))
+                }
+                sessionId = args[i + 1]
+                i += 1
+            case "-h", "--help", "help":
+                return .success(.help)
+            default:
+                if arg.hasPrefix("-") {
+                    return .failure(.invalidValue("Unknown flag '\(arg)'."))
+                }
+                positional.append(arg)
+            }
+            i += 1
+        }
+
+        guard let action = positional.first?.lowercased() else {
+            return .failure(.missingArgument("awake requires a subcommand (status, ensure, start, stop, preflight, display, schema)."))
+        }
+        let rest = Array(positional.dropFirst())
+
+        switch action {
+        case "status":
+            if display || closedLidDisplay || force || sessionId != nil {
+                return .failure(.invalidValue("awake status does not accept session modification flags."))
+            }
+            if !rest.isEmpty { return .failure(.unexpectedArguments(rest)) }
+            return .success(.awake(.status, json: json))
+        case "preflight":
+            if display || closedLidDisplay || force || sessionId != nil {
+                return .failure(.invalidValue("awake preflight does not accept session modification flags."))
+            }
+            if !rest.isEmpty { return .failure(.unexpectedArguments(rest)) }
+            return .success(.awake(.preflight, json: json))
+        case "schema":
+            if !rest.isEmpty { return .failure(.unexpectedArguments(rest)) }
+            return .success(.awake(.schema, json: true))
+        case "ensure", "start":
+            if force || sessionId != nil {
+                return .failure(.invalidValue("awake \(action) does not accept --force or --session."))
+            }
+            guard rest.count == 1 else {
+                return .failure(rest.isEmpty
+                    ? .missingArgument("awake \(action) requires a duration (e.g. 30m, 2h, forever).")
+                    : .unexpectedArguments(Array(rest.dropFirst())))
+            }
+            switch parseAwakeDuration(rest[0]) {
+            case .failure(let err):
+                return .failure(err)
+            case .success(let mins):
+                let keepDisp: Bool? = (display || closedLidDisplay) ? true : nil
+                let closedDisp: Bool? = closedLidDisplay ? true : nil
+                let cmd: AwakeCLICommand = action == "ensure"
+                    ? .ensure(minutes: mins, keepDisplayAwake: keepDisp, allowClosedLidDisplay: closedDisp)
+                    : .start(minutes: mins, keepDisplayAwake: keepDisp, allowClosedLidDisplay: closedDisp)
+                return .success(.awake(cmd, json: json))
+            }
+        case "stop":
+            if display || closedLidDisplay {
+                return .failure(.invalidValue("awake stop does not accept display flags."))
+            }
+            if !rest.isEmpty { return .failure(.unexpectedArguments(rest)) }
+            return .success(.awake(.stop(sessionId: sessionId, force: force), json: json))
+        case "display":
+            if force || sessionId != nil || display {
+                return .failure(.invalidValue("awake display only accepts on|off and optional --closed-lid."))
+            }
+            guard rest.count == 1 else {
+                return .failure(rest.isEmpty
+                    ? .missingArgument("awake display expects 'on' or 'off'.")
+                    : .unexpectedArguments(Array(rest.dropFirst())))
+            }
+            switch rest[0].lowercased() {
+            case "on":
+                return .success(.awake(.display(keepDisplayAwake: true, allowClosedLidDisplay: closedLidDisplay ? true : nil), json: json))
+            case "off":
+                return .success(.awake(.display(keepDisplayAwake: false, allowClosedLidDisplay: false), json: json))
+            default:
+                return .failure(.invalidValue("awake display expects 'on' or 'off'."))
+            }
+        default:
+            return .failure(.unknownCommand("awake \(action)"))
+        }
+    }
+
     public static func parse(_ args: [String]) -> Result<DaemonCLICommand, DaemonCLIParseError> {
         if args.isEmpty { return .success(.serve) }
+        if args[0].lowercased() == "awake" {
+            return parseAwakeSubcommand(Array(args.dropFirst()))
+        }
 
         var json = false
         var positional: [String] = []

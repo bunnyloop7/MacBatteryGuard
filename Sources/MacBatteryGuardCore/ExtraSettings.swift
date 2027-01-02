@@ -103,6 +103,8 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
     public var agentAwakeCoversLid = false
     public var locksWhenLidCloses = false
     public var mutesWhenDisplaySleeps = false
+    /// Experimental: keeps display awake while lid is closed and attempts 0% built-in panel dimming. Default OFF.
+    public var allowsClosedLidDisplayAwake = false
 
     // Energy monitoring & Hotkeys
     public var energyThreshold: EnergyThreshold = .medium
@@ -180,6 +182,7 @@ public struct ExtraSettings: Codable, Sendable, Equatable {
         agentAwakeCoversLid = read(.agentAwakeCoversLid, base.agentAwakeCoversLid)
         locksWhenLidCloses = read(.locksWhenLidCloses, base.locksWhenLidCloses)
         mutesWhenDisplaySleeps = read(.mutesWhenDisplaySleeps, base.mutesWhenDisplaySleeps)
+        allowsClosedLidDisplayAwake = read(.allowsClosedLidDisplayAwake, base.allowsClosedLidDisplayAwake)
         energyThreshold = read(.energyThreshold, base.energyThreshold)
         energyIncludesBackground = read(.energyIncludesBackground, base.energyIncludesBackground)
         globalHotkeysEnabled = read(.globalHotkeysEnabled, base.globalHotkeysEnabled)

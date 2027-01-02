@@ -45,6 +45,131 @@ private func printHumanStatus(_ response: HelperResponse) {
     }
 }
 
+private func printHumanAwakeResponse(_ resp: AppControlResponse) {
+    if let pre = resp.preflight {
+        print("Ready To Close  : \(pre.readyToCloseLid ? "yes" : "no")")
+        if !pre.blockers.isEmpty {
+            print("Blockers        : \(pre.blockers.joined(separator: ", "))")
+        }
+        for step in pre.nextSteps {
+            print("Next Step       : \(step)")
+        }
+    }
+    if let st = resp.status {
+        let timerStr: String
+        if !st.manualSessionActive {
+            timerStr = "none"
+        } else if let ends = st.endsAt {
+            let fmt = ISO8601DateFormatter()
+            timerStr = "until \(fmt.string(from: ends))"
+        } else {
+            timerStr = "forever"
+        }
+        print("Awake Active    : \(st.active) (protected=\(st.protected), lidHold=\(st.isHoldingLid))")
+        print("Manual Session  : \(st.manualSessionActive ? (st.sessionId ?? "active") : "inactive") (\(timerStr))")
+        print("Display Awake   : \(st.isKeepingDisplayAwake) (closedLidDisplay=\(st.allowsClosedLidDisplay), dim=\(st.lastDimStatus.rawValue))")
+        if !st.workingAgents.isEmpty {
+            print("Working Agents  : \(st.workingAgents.joined(separator: ", "))")
+        }
+        print("Power / Lid     : \(st.batteryPercentage)% (AC=\(st.onACPower), lidClosed=\(st.lidClosed), extDisplay=\(st.hasExternalDisplay))")
+        if let blocker = st.safetyBlocker {
+            print("Safety Blocker  : \(blocker)")
+        }
+    } else if let msg = resp.message {
+        print(msg)
+    }
+    if let steps = resp.nextSteps {
+        for step in steps {
+            print("Next Step       : \(step)")
+        }
+    }
+}
+
+private func runAwakeCommand(_ subcommand: AwakeCLICommand, json: Bool) -> Never {
+    if case .schema = subcommand {
+        printJSON(AwakeSchemaPayload.current)
+        exit(0)
+    }
+
+    let command: AppControlCommand
+    switch subcommand {
+    case .status:
+        command = .awakeStatus
+    case .ensure(let minutes, let keepDisplay, let allowClosed):
+        command = .awakeEnsure(minutes: minutes, keepDisplayAwake: keepDisplay, allowClosedLidDisplay: allowClosed)
+    case .start(let minutes, let keepDisplay, let allowClosed):
+        command = .awakeStart(minutes: minutes, keepDisplayAwake: keepDisplay, allowClosedLidDisplay: allowClosed)
+    case .stop(let sessionId, let force):
+        command = .awakeStop(sessionId: sessionId, force: force)
+    case .preflight:
+        command = .awakePreflight
+    case .display(let keepDisplay, let allowClosed):
+        command = .awakeDisplay(keepDisplayAwake: keepDisplay, allowClosedLidDisplay: allowClosed)
+    case .schema:
+        exit(0)
+    }
+
+    let client = AppControlIPCClient()
+    do {
+        let resp = try client.send(command)
+        let succeeded: Bool
+        switch subcommand {
+        case .preflight:
+            succeeded = resp.ok && (resp.preflight?.readyToCloseLid == true)
+        case .ensure, .start:
+            succeeded = resp.ok && (resp.protected == true)
+        default:
+            succeeded = resp.ok
+        }
+        if json {
+            printJSON(resp)
+        } else if succeeded {
+            printHumanAwakeResponse(resp)
+        } else {
+            if resp.preflight != nil || resp.status != nil {
+                printHumanAwakeResponse(resp)
+            }
+            if let msg = resp.message {
+                fputs("Error: \(msg)\n", stderr)
+            }
+        }
+        exit(succeeded ? 0 : 1)
+    } catch {
+        let nextSteps = [
+            "Open /Applications/MacBatteryGuard.app and retry.",
+            "Do not use `pmset disablesleep` as a fallback."
+        ]
+        let isUnreachable: Bool
+        if let appErr = error as? AppControlError {
+            switch appErr {
+            case .connectFailed, .readFailed, .writeFailed:
+                isUnreachable = true
+            default:
+                isUnreachable = false
+            }
+        } else {
+            isUnreachable = false
+        }
+        let code: Int32 = isUnreachable ? AppControlConstants.exitCodeAppUnreachable : 1
+        let errResp = AppControlResponse(
+            ok: false,
+            errorCode: isUnreachable ? "APP_UNREACHABLE" : "IPC_ERROR",
+            message: error.localizedDescription,
+            protected: false,
+            nextSteps: nextSteps
+        )
+        if json {
+            printJSON(errResp)
+        } else {
+            fputs("Error: \(error.localizedDescription)\n", stderr)
+            for step in nextSteps {
+                fputs("Next Step: \(step)\n", stderr)
+            }
+        }
+        exit(code)
+    }
+}
+
 private func runIPCCommand(_ helperCommand: HelperCommand, json: Bool) -> Never {
     let client = HelperIPCClient()
     do {
@@ -238,6 +363,9 @@ case .success(.calibrate(let action, let json)):
 
 case .success(.powerMode(let level, let json)):
     runIPCCommand(.setPowerMode(level), json: json)
+
+case .success(.awake(let subcmd, let json)):
+    runAwakeCommand(subcmd, json: json)
 
 case .success(.serve):
     runHelperServer()

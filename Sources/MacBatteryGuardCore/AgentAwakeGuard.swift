@@ -359,6 +359,7 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         forceAwake: Bool = false,
         holdLid: Bool = false,
         keepDisplayAwake: Bool = false,
+        allowClosedLidDisplay: Bool = false,
         isLidClosedWithoutExternalDisplay: Bool = false,
         now: Date = Date()
     ) -> AgentAwakeStatus {
@@ -366,7 +367,9 @@ public final class AgentAwakeGuard: @unchecked Sendable {
         defer { lock.unlock() }
 
         let session = settings.session.flatMap { $0.isExpired(at: now) ? nil : $0 }
-        let wantsDisplay = (keepDisplayAwake || session?.keepsDisplayAwake == true) && !isLidClosedWithoutExternalDisplay
+        let permitsClosedLidDisplay = allowClosedLidDisplay || (session?.allowsClosedLidDisplay == true)
+        let wantsDisplay = (keepDisplayAwake || session?.keepsDisplayAwake == true)
+            && (!isLidClosedWithoutExternalDisplay || permitsClosedLidDisplay)
         if forceAwake || session != nil || !workingAgents.isEmpty {
             lastActivityTime = now
             ensureCaffeinateRunningLocked(keepDisplay: wantsDisplay)
