@@ -4,7 +4,21 @@ import SwiftUI
 
 struct AwakeTab: View {
     @ObservedObject var vm: AppViewModel
+    private let selectedPresetMinutesState = State(initialValue: 120) // 0 = forever
     private let untilTimeState = State(initialValue: Calendar.current.date(byAdding: .hour, value: 2, to: Date()) ?? Date())
+    private let customDurationExpandedState = State(initialValue: false)
+    private let triggersExpandedState = State(initialValue: false)
+    private let extraActionsExpandedState = State(initialValue: false)
+
+    private static let quickPresets: [(minutes: Int, label: String)] = [
+        (0, "∞"),
+        (30, "30m"),
+        (60, "1h"),
+        (120, "2h"),
+        (240, "4h"),
+        (480, "8h"),
+        (720, "12h")
+    ]
 
     var body: some View {
         awakeSessionSection
@@ -20,117 +34,165 @@ struct AwakeTab: View {
         let awake = vm.settings.agentAwake
         let hours = awake.sessionHours ?? 1
         let safetyOn = awake.isSafetyAutoStopEnabled
+        let hasSession = awake.session != nil
+        let selectedPreset = selectedPresetMinutesState.wrappedValue
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label(l.manualAwakeTitle, systemImage: "cup.and.saucer.fill")
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(
+                        hasSession
+                            ? (vm.awakeStatus.isHoldingLid ? l.awakeClosedLidOn : l.manualAwakeTitle)
+                            : l.manualAwakeTitle,
+                        systemImage: hasSession && vm.awakeStatus.isHoldingLid ? "laptopcomputer" : "cup.and.saucer.fill"
+                    )
                     .font(.caption.weight(.semibold))
                     .help(l.helpManualAwake)
-                Spacer()
-                if let session = awake.session {
-                    HStack(spacing: 4) {
-                        if vm.awakeStatus.isKeepingDisplayAwake {
-                            Text(l.displayAwakeBadge)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.16), in: Capsule())
-                                .foregroundStyle(.blue)
+
+                    if let session = awake.session {
+                        HStack(spacing: 4) {
+                            Text(session.until.map { l.untilTime(l.formatTime($0)) } ?? l.indefiniteOn)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.green)
+                            if vm.awakeStatus.isKeepingDisplayAwake {
+                                Text("·")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(l.displayAwakeBadge)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.blue)
+                            }
                         }
-                        Text(session.until.map { l.untilTime(l.formatTime($0)) } ?? l.indefiniteOn)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Color.green.opacity(0.16), in: Capsule())
-                            .foregroundStyle(.green)
+                    } else {
+                        Text(l.awakeLidIncludedSub)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
+                }
+                Spacer(minLength: 4)
+                if hasSession {
+                    Button(l.stopShort) {
+                        vm.stopAwakeSession()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .controlSize(.small)
+                    .help(l.helpStopAwake)
+                } else {
+                    Button(l.startUntilClock) {
+                        vm.startAwakeSession(minutes: selectedPreset == 0 ? nil : selectedPreset)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help(selectedPreset == 0 ? l.helpKeepIndef : l.helpKeepHours)
                 }
             }
 
-            if awake.session != nil {
-                Button {
-                    vm.stopAwakeSession()
-                } label: {
-                    Label(l.stopAwake, systemImage: "stop.circle")
-                        .frame(maxWidth: .infinity)
+            HStack(spacing: 4) {
+                ForEach(Self.quickPresets, id: \.minutes) { item in
+                    let isSelected = !hasSession && selectedPreset == item.minutes
+                    Button(item.label) {
+                        selectedPresetMinutesState.wrappedValue = item.minutes
+                        if item.minutes >= 60 {
+                            vm.settings.agentAwake.sessionHours = item.minutes / 60
+                        }
+                        if hasSession {
+                            vm.startAwakeSession(minutes: item.minutes == 0 ? nil : item.minutes)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isSelected ? .accentColor : .secondary)
+                    .controlSize(.mini)
+                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .tint(.orange)
-                .controlSize(.small)
-                .help(l.helpStopAwake)
-            } else {
-                HStack(spacing: 4) {
-                    ForEach([15, 30, 60, 120, 240], id: \.self) { mins in
-                        Button(l.duration(mins)) {
-                            vm.startAwakeSession(minutes: mins)
+            }
+
+            Toggle(l.keepDisplayAwakeToggle, isOn: Binding(
+                get: { awake.sessionKeepDisplayAwake ?? false },
+                set: {
+                    vm.settings.agentAwake.sessionKeepDisplayAwake = $0
+                    if !$0 {
+                        vm.settings.extra.allowsClosedLidDisplayAwake = false
+                    }
+                    if var active = vm.settings.agentAwake.session {
+                        active.keepDisplayAwake = $0 ? true : nil
+                        if !$0 { active.allowClosedLidDisplay = nil }
+                        vm.settings.agentAwake.session = active
+                    }
+                    vm.persistAndSyncSettings()
+                }
+            ))
+            .font(.caption)
+            .help(l.helpKeepDisplayAwake)
+
+            if awake.sessionKeepDisplayAwake == true {
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(l.closedLidDisplayToggle, isOn: Binding(
+                        get: { vm.settings.extra.allowsClosedLidDisplayAwake },
+                        set: {
+                            vm.settings.extra.allowsClosedLidDisplayAwake = $0
+                            if var active = vm.settings.agentAwake.session {
+                                active.allowClosedLidDisplay = $0 ? true : nil
+                                if $0 { active.keepDisplayAwake = true }
+                                vm.settings.agentAwake.session = active
+                            }
+                            vm.persistAndSyncSettings()
+                        }
+                    ))
+                    .font(.caption2)
+                    .help(l.helpClosedLidDisplay)
+                    if vm.settings.extra.allowsClosedLidDisplayAwake {
+                        Note(l.closedLidDisplayWarning)
+                    }
+                }
+                .padding(.leading, 14)
+            }
+
+            DisclosureGroup(l.customDurationTitle, isExpanded: customDurationExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(hours) },
+                                set: {
+                                    vm.settings.agentAwake.sessionHours = Int($0)
+                                    vm.persistAndSyncSettings()
+                                }
+                            ),
+                            in: Double(AwakeSession.hourRange.lowerBound)...Double(AwakeSession.hourRange.upperBound),
+                            step: 1
+                        )
+                        Text(l.hours(hours))
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .frame(width: 44, alignment: .trailing)
+                        Button(l.startUntilClock) {
+                            vm.startAwakeSession(hours: hours)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .frame(maxWidth: .infinity)
                     }
-                }
-                HStack(spacing: 8) {
-                    Slider(
-                        value: Binding(
-                            get: { Double(hours) },
-                            set: {
-                                vm.settings.agentAwake.sessionHours = Int($0)
-                                vm.persistAndSyncSettings()
-                            }
-                        ),
-                        in: Double(AwakeSession.hourRange.lowerBound)...Double(AwakeSession.hourRange.upperBound),
-                        step: 1
-                    )
-                    Text(l.hours(hours))
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .frame(width: 44, alignment: .trailing)
-                }
-                HStack(spacing: 8) {
-                    Button {
-                        vm.startAwakeSession(hours: hours)
-                    } label: {
-                        Label(l.keepForHours(hours), systemImage: "timer")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .help(l.helpKeepHours)
-                    Button {
-                        vm.startAwakeSession(hours: nil)
-                    } label: {
-                        Label(l.keepIndefinitely, systemImage: "infinity")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .help(l.helpKeepIndef)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
 
-                HStack(spacing: 6) {
-                    DatePicker(
-                        l.untilClockLabel,
-                        selection: untilTimeState.projectedValue,
-                        displayedComponents: .hourAndMinute
-                    )
-                    .font(.caption)
-                    .controlSize(.small)
-                    Spacer()
-                    Button(l.startUntilClock) {
-                        let comps = Calendar.current.dateComponents([.hour, .minute], from: untilTimeState.wrappedValue)
-                        vm.startAwakeSession(untilHour: comps.hour ?? 18, minute: comps.minute ?? 0)
+                    HStack(spacing: 6) {
+                        DatePicker(
+                            l.untilClockLabel,
+                            selection: untilTimeState.projectedValue,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .font(.caption)
+                        .controlSize(.small)
+                        Spacer()
+                        Button(l.startUntilClock) {
+                            let comps = Calendar.current.dateComponents([.hour, .minute], from: untilTimeState.wrappedValue)
+                            vm.startAwakeSession(untilHour: comps.hour ?? 18, minute: comps.minute ?? 0)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help(l.helpStartUntilClock)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .help(l.helpStartUntilClock)
                 }
-
-                Toggle(l.keepDisplayAwakeToggle, isOn: Binding(
-                    get: { awake.sessionKeepDisplayAwake ?? false },
-                    set: {
-                        vm.settings.agentAwake.sessionKeepDisplayAwake = $0
-                        vm.persistAndSyncSettings()
-                    }
-                ))
-                .font(.caption)
-                .help(l.helpKeepDisplayAwake)
+                .padding(.top, 6)
             }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
 
             Divider()
 
@@ -290,154 +352,193 @@ struct AwakeTab: View {
             || vm.isCPUAwakeActive
             || vm.isAudioAwakeActive
             || vm.isDisplayAwakeTriggerActive
+        let configuredTriggers = (vm.settings.extra.awakeCPUThresholdPercent > 0 ? 1 : 0)
+            + (vm.settings.extra.awakeOnActiveAudio ? 1 : 0)
+            + (vm.settings.extra.awakeOnExternalDisplay ? 1 : 0)
+            + watched.count
         return Card {
-            HStack {
-                Label(l.customAwakeTitle, systemImage: "cpu")
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                if triggerActive {
-                    Text(vm.isCPUAwakeActive ? l.cpuTriggerActiveBadge : l.awakeActive)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.green)
-                } else if let cpu = vm.currentCPUUsagePercent {
-                    Text(l.cpuNowLabel(cpu))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack {
-                Text(l.cpuThresholdLabel)
-                    .font(.caption)
-                Spacer()
-                Picker(l.cpuThresholdLabel, selection: vm.binding(\.extra.awakeCPUThresholdPercent)) {
-                    Text(l.cpuOff).tag(0)
-                    Text("30%").tag(30)
-                    Text("50%").tag(50)
-                    Text("70%").tag(70)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.mini)
-                .frame(width: 175)
-            }
-
-            HStack {
-                Toggle(l.awakeOnAudioToggle, isOn: vm.binding(\.extra.awakeOnActiveAudio))
-                    .font(.caption)
-                    .help(l.helpAwakeOnAudio)
-                Spacer()
-                if vm.isAudioAwakeActive {
-                    Text(l.awakeActive)
-                        .font(.caption2)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.green)
-                }
-            }
-
-            HStack {
-                Toggle(l.awakeOnExtDisplayToggle, isOn: vm.binding(\.extra.awakeOnExternalDisplay))
-                    .font(.caption)
-                    .help(l.helpAwakeOnExtDisplay)
-                Spacer()
-                if vm.isDisplayAwakeTriggerActive {
-                    Text(l.awakeActive)
-                        .font(.caption2)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.green.opacity(0.16), in: Capsule())
-                        .foregroundStyle(.green)
-                }
-            }
-
-            Divider()
-
-            HStack {
-                Text(l.watchedAppsLabel)
-                    .font(.caption)
-                Spacer()
-                Menu(l.addRunningApp) {
-                    if addableApps.isEmpty {
-                        Text(l.noEligibleApps)
-                    } else {
-                        ForEach(addableApps, id: \.bundleID) { app in
-                            Button(app.name) {
-                                vm.addAwakeWatchedApp(app.bundleID)
-                            }
-                        }
-                    }
-                }
-                .controlSize(.mini)
-                .fixedSize()
-            }
-
-            if watched.isEmpty {
-                Note(l.watchedAppsEmpty)
-            } else {
-                ForEach(watched, id: \.self) { bundleID in
-                    let runningInfo = runningMap[bundleID.lowercased()]
-                    let appURL = runningInfo?.path.map(URL.init(fileURLWithPath:))
-                        ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
-                    let displayName = runningInfo?.name
-                        ?? appURL?.deletingPathExtension().lastPathComponent
-                        ?? bundleID
-                    HStack(spacing: 6) {
-                        if let url = appURL {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                                .resizable()
-                                .frame(width: 15, height: 15)
-                        }
-                        Text(displayName)
+            DisclosureGroup(isExpanded: triggersExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(l.cpuThresholdLabel)
                             .font(.caption)
-                            .lineLimit(1)
-                        if runningInfo != nil {
-                            Text(l.runningBadge)
+                        Spacer()
+                        Picker(l.cpuThresholdLabel, selection: vm.binding(\.extra.awakeCPUThresholdPercent)) {
+                            Text(l.cpuOff).tag(0)
+                            Text("30%").tag(30)
+                            Text("50%").tag(50)
+                            Text("70%").tag(70)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .frame(width: 175)
+                    }
+
+                    HStack {
+                        Toggle(l.awakeOnAudioToggle, isOn: vm.binding(\.extra.awakeOnActiveAudio))
+                            .font(.caption)
+                            .help(l.helpAwakeOnAudio)
+                        Spacer()
+                        if vm.isAudioAwakeActive {
+                            Text(l.awakeActive)
                                 .font(.caption2)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
                                 .background(Color.green.opacity(0.16), in: Capsule())
                                 .foregroundStyle(.green)
                         }
+                    }
+
+                    HStack {
+                        Toggle(l.awakeOnExtDisplayToggle, isOn: vm.binding(\.extra.awakeOnExternalDisplay))
+                            .font(.caption)
+                            .help(l.helpAwakeOnExtDisplay)
                         Spacer()
-                        Button {
-                            vm.removeAwakeWatchedApp(bundleID)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                        if vm.isDisplayAwakeTriggerActive {
+                            Text(l.awakeActive)
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(.green)
                         }
-                        .buttonStyle(.borderless)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Text(l.watchedAppsLabel)
+                            .font(.caption)
+                        Spacer()
+                        Menu(l.addRunningApp) {
+                            if addableApps.isEmpty {
+                                Text(l.noEligibleApps)
+                            } else {
+                                ForEach(addableApps, id: \.bundleID) { app in
+                                    Button(app.name) {
+                                        vm.addAwakeWatchedApp(app.bundleID)
+                                    }
+                                }
+                            }
+                        }
+                        .controlSize(.mini)
+                        .fixedSize()
+                    }
+
+                    if watched.isEmpty {
+                        Note(l.watchedAppsEmpty)
+                    } else {
+                        ForEach(watched, id: \.self) { bundleID in
+                            let runningInfo = runningMap[bundleID.lowercased()]
+                            let appURL = runningInfo?.path.map(URL.init(fileURLWithPath:))
+                                ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+                            let displayName = runningInfo?.name
+                                ?? appURL?.deletingPathExtension().lastPathComponent
+                                ?? bundleID
+                            HStack(spacing: 6) {
+                                if let url = appURL {
+                                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                                        .resizable()
+                                        .frame(width: 15, height: 15)
+                                }
+                                Text(displayName)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                if runningInfo != nil {
+                                    Text(l.runningBadge)
+                                        .font(.caption2)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.green)
+                                }
+                                Spacer()
+                                Button {
+                                    vm.removeAwakeWatchedApp(bundleID)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+
+                    Note(l.customAwakeNote)
+                }
+                .padding(.top, 6)
+            } label: {
+                HStack {
+                    Label(l.customAwakeTitle, systemImage: "cpu")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    if triggerActive {
+                        Text(vm.isCPUAwakeActive ? l.cpuTriggerActiveBadge : l.awakeActive)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.green)
+                    } else if configuredTriggers > 0 {
+                        Text("\(configuredTriggers)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(.secondary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    } else if let cpu = vm.currentCPUUsagePercent {
+                        Text(l.cpuNowLabel(cpu))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-
-            Note(l.customAwakeNote)
         }
     }
 
     private var optionsSection: some View {
         let l = vm.l
+        let ex = vm.settings.extra
+        let enabledCount = [
+            ex.keepsAwakeUntilLimit,
+            ex.keepsAwakeWhileDischarging,
+            ex.allowsClamshellDischarge && ex.keepsAwakeWhileDischarging,
+            ex.locksWhenLidCloses,
+            ex.mutesWhenDisplaySleeps
+        ].filter { $0 }.count
         return Card {
-            Text(l.extraActionsTitle)
-                .font(.caption.weight(.semibold))
-            Group {
-                Toggle(l.optAwakeUntilLimit, isOn: vm.binding(\.extra.keepsAwakeUntilLimit))
-                    .help(l.helpOptAwakeLimit)
-                Toggle(l.optAwakeDischarging, isOn: vm.binding(\.extra.keepsAwakeWhileDischarging))
-                    .help(l.helpOptAwakeDischarge)
-                Toggle(l.optClamshellDischarge, isOn: vm.binding(\.extra.allowsClamshellDischarge))
-                    .disabled(!vm.settings.extra.keepsAwakeWhileDischarging)
-                    .help(l.helpOptClamshell)
-                Toggle(l.optLockOnLid, isOn: vm.binding(\.extra.locksWhenLidCloses))
-                    .help(l.helpOptLockLid)
-                Toggle(l.optMuteDisplaySleep, isOn: vm.binding(\.extra.mutesWhenDisplaySleeps))
-                    .help(l.helpOptMute)
+            DisclosureGroup(isExpanded: extraActionsExpandedState.projectedValue) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(l.optAwakeUntilLimit, isOn: vm.binding(\.extra.keepsAwakeUntilLimit))
+                        .help(l.helpOptAwakeLimit)
+                    Toggle(l.optAwakeDischarging, isOn: vm.binding(\.extra.keepsAwakeWhileDischarging))
+                        .help(l.helpOptAwakeDischarge)
+                    Toggle(l.optClamshellDischarge, isOn: vm.binding(\.extra.allowsClamshellDischarge))
+                        .disabled(!vm.settings.extra.keepsAwakeWhileDischarging)
+                        .help(l.helpOptClamshell)
+                    Toggle(l.optLockOnLid, isOn: vm.binding(\.extra.locksWhenLidCloses))
+                        .help(l.helpOptLockLid)
+                    Toggle(l.optMuteDisplaySleep, isOn: vm.binding(\.extra.mutesWhenDisplaySleeps))
+                        .help(l.helpOptMute)
+                }
+                .font(.caption)
+                .padding(.top, 6)
+            } label: {
+                HStack {
+                    Text(l.extraActionsTitle)
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    if enabledCount > 0 {
+                        Text("\(enabledCount)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(.secondary.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
-            .font(.caption)
         }
     }
 }

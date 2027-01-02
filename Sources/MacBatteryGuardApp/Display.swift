@@ -1,3 +1,4 @@
+import AppKit
 import MacBatteryGuardCore
 import SwiftUI
 
@@ -5,10 +6,10 @@ import SwiftUI
 extension AppViewModel {
     var l: L10n { L10n(settings.extra.language) }
 
+    /// Keeps battery/charging state always visible; awake state renders as a secondary indicator via `menuBarAwakeSymbol`.
     var menuBarSymbol: String {
         if decision?.phase == .thermalPaused { return isColdPaused ? "snowflake" : "flame.fill" }
         if decision?.phase == .calibrating { return "arrow.triangle.2.circlepath" }
-        if awakeStatus.isPreventingSleep { return "bolt.shield.fill" }
         if decision?.phase == .paused { return "pause.circle" }
         if snapshot.isCharging { return "battery.100percent.bolt" }
         switch snapshot.percentage {
@@ -18,6 +19,16 @@ extension AppViewModel {
         case 15..<30: return "battery.25percent"
         default: return "battery.0percent"
         }
+    }
+
+    /// Distinct secondary menu bar symbol while sleep prevention is active, verified against available macOS SF Symbols.
+    var menuBarAwakeSymbol: String? {
+        guard awakeStatus.isPreventingSleep else { return nil }
+        let preferred = awakeStatus.isHoldingLid ? "laptopcomputer" : "cup.and.saucer.fill"
+        if NSImage(systemSymbolName: preferred, accessibilityDescription: nil) != nil {
+            return preferred
+        }
+        return "bolt.shield.fill"
     }
 
     var shownPercentage: Int {

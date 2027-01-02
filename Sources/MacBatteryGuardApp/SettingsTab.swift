@@ -19,6 +19,7 @@ struct SettingsTab: View {
         hotkeysSection
         sectionsSection
         backupSection
+        updatesAndSkillSection
     }
 
     // MARK: - Language
@@ -437,6 +438,67 @@ struct SettingsTab: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .font(.caption)
+        }
+    }
+
+    private var updatesAndSkillSection: some View {
+        let l = vm.l
+        return Card {
+            HStack {
+                Label(l.updatesAndSkillTitle, systemImage: "arrow.triangle.2.circlepath.circle")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("v\(vm.appVersionString)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 6) {
+                Button(vm.updateCheckState == .checking ? l.checkingUpdates : l.checkForUpdates) {
+                    vm.checkForUpdates()
+                }
+                .disabled(vm.updateCheckState == .checking)
+                .help(l.helpCheckForUpdates)
+
+                Button(vm.copiedSkillInstall ? l.copied : l.copyAgentSkillCmd) {
+                    vm.copySkillInstallCommand()
+                }
+                .help(l.helpCopyAgentSkillCmd)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .font(.caption)
+
+            switch vm.updateCheckState {
+            case .idle:
+                Note(l.manualUpdatePrivacyNote)
+            case .checking:
+                Note(l.checkingUpdates)
+            case .upToDate(let current):
+                Text(l.upToDateLabel(current))
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+            case .updateAvailable(let latest, let url):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l.updateAvailableLabel(latest))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    HStack(spacing: 6) {
+                        Button(l.openReleasePage) { NSWorkspace.shared.open(url) }
+                        Button(vm.copiedBrewUpgrade ? l.copied : l.copyBrewUpgrade) {
+                            vm.copyBrewUpgradeCommand()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .font(.caption2)
+                }
+            case .failed(let detail):
+                Text(l.updateCheckFailed(detail))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

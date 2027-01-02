@@ -31,6 +31,7 @@ struct MacBatteryGuardApp: App {
 final class MenuBarItem: ObservableObject {
     struct Content: Equatable {
         var symbol: String?
+        var awakeSymbol: String?
         var text = ""
     }
 
@@ -47,6 +48,10 @@ private struct MenuBarLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             if let symbol = item.content.symbol { Image(systemName: symbol) }
+            if let awakeSymbol = item.content.awakeSymbol {
+                Image(systemName: awakeSymbol)
+                    .imageScale(.small)
+            }
             if !item.content.text.isEmpty {
                 Text(item.content.text)
                     .monospacedDigit()

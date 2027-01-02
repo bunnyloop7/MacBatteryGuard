@@ -52,29 +52,74 @@ private let lidInterestCallback: IOServiceInterestCallback = { refcon, _, _, _ i
     }
 }
 
+/// Dynamically loads private `DisplayServices` brightness APIs via `dlopen` so CLT-only builds require no private headers.
+final class DynamicDisplayBrightnessDriver: DisplayBrightnessDriver, @unchecked Sendable {
+    private typealias GetBrightnessFn = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetBrightnessFn = @convention(c) (UInt32, Float) -> Int32
+
+    private static let functions: (get: GetBrightnessFn, set: SetBrightnessFn)? = {
+        let path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+        guard let handle = dlopen(path, RTLD_LAZY),
+              let getSym = dlsym(handle, "DisplayServicesGetBrightness"),
+              let setSym = dlsym(handle, "DisplayServicesSetBrightness") else {
+            return nil
+        }
+        return (
+            unsafeBitCast(getSym, to: GetBrightnessFn.self),
+            unsafeBitCast(setSym, to: SetBrightnessFn.self)
+        )
+    }()
+
+    func getBrightness(displayID: UInt32) -> Float? {
+        guard let fns = Self.functions else { return nil }
+        var value: Float = 0
+        guard fns.get(displayID, &value) == 0 else { return nil }
+        return value
+    }
+
+    func setBrightness(displayID: UInt32, value: Float) -> Bool {
+        guard let fns = Self.functions else { return false }
+        let clamped = min(1.0, max(0.0, value))
+        return fns.set(displayID, clamped) == 0
+    }
+
+    func displayUUID(displayID: UInt32) -> String? {
+        guard let uuidRef = CGDisplayCreateUUIDFromDisplayID(displayID) else { return nil }
+        let uuid = uuidRef.takeRetainedValue()
+        return CFUUIDCreateString(nil, uuid) as String?
+    }
+}
+
 /// Locks the screen when the lid closes on a Mac that stays awake, sleeps the built-in panel on lid close
-/// when no external monitor is attached, and silences audio while the display is off.
+/// when no external monitor is attached (or dims it to 0% in experimental closed-lid display-awake mode),
+/// and silences audio while the display is off.
 @MainActor
 final class SystemHooks {
     struct State {
         let isHoldingLid: Bool
         let locksWhenLidCloses: Bool
         let mutesWhenDisplaySleeps: Bool
+        let allowsClosedLidDisplayAwake: Bool
     }
 
     private var observers: [NSObjectProtocol] = []
     private var didMute = false
     private var isStopped = true
     private var lidDisplay = LidDisplayState()
+    private var dimCoordinator = ClosedLidDimCoordinator(driver: DynamicDisplayBrightnessDriver())
     private var stateProvider: (@MainActor () -> State)?
     private var notifyPort: IONotificationPortRef?
     private var lidNotifier: io_object_t = 0
+
+    var lastDimStatus: DimStatus { dimCoordinator.lastStatus }
 
     func start(_ stateProvider: @escaping @MainActor () -> State) {
         stop()
         self.stateProvider = stateProvider
         isStopped = false
         lidDisplay = LidDisplayState(isLidClosed: Self.isLidClosed)
+        // Recover brightness if a previous run crashed or rebooted while dimmed to 0%.
+        restoreBuiltinBrightnessIfNeeded()
         let center = NSWorkspace.shared.notificationCenter
         observers = [
             center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -90,6 +135,9 @@ final class SystemHooks {
                 MainActor.assumeIsolated {
                     guard let self, !self.isStopped else { return }
                     self.restoreMuteIfNeeded()
+                    if !Self.isLidClosed {
+                        self.restoreBuiltinBrightnessIfNeeded()
+                    }
                 }
             }
         ]
@@ -110,17 +158,35 @@ final class SystemHooks {
             notifyPort = nil
         }
         restoreMuteIfNeeded()
+        restoreBuiltinBrightnessIfNeeded()
+    }
+
+    func restoreBuiltinBrightnessIfNeeded() {
+        if let builtinID = Self.displayTopology.builtinDisplayID {
+            dimCoordinator.restoreIfNeeded(displayID: builtinID)
+        }
     }
 
     func checkLidState() {
         guard !isStopped, let state = stateProvider?() else { return }
         let isLidClosed = Self.isLidClosed
+        if !isLidClosed {
+            restoreBuiltinBrightnessIfNeeded()
+        }
         if lidDisplay.shouldLock(
             isLidClosed: isLidClosed, isHoldingLid: state.isHoldingLid, isEnabled: state.locksWhenLidCloses
         ) {
             Self.lockScreen()
         }
         let topology = Self.displayTopology
+        if isLidClosed && state.isHoldingLid && state.allowsClosedLidDisplayAwake {
+            if let builtinID = topology.builtinDisplayID, topology.builtinAwake {
+                dimCoordinator.dimBuiltinIfNeeded(displayID: builtinID, hasExternalDisplay: topology.hasExternal)
+            } else if topology.hasExternal {
+                _ = dimCoordinator.dimBuiltinIfNeeded(displayID: 0, hasExternalDisplay: true)
+            }
+            return
+        }
         if lidDisplay.shouldSleepDisplay(
             isLidClosed: isLidClosed,
             isHoldingLid: state.isHoldingLid,
@@ -167,21 +233,25 @@ final class SystemHooks {
         return value?.takeRetainedValue() as? Bool ?? false
     }
 
-    static var displayTopology: (hasExternal: Bool, builtinAwake: Bool) {
+    static var displayTopology: (hasExternal: Bool, builtinAwake: Bool, builtinDisplayID: CGDirectDisplayID?) {
         var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return (false, false) }
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return (false, false, nil) }
         var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return (false, false) }
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return (false, false, nil) }
         var hasExternal = false
         var builtinAwake = false
+        var builtinID: CGDirectDisplayID?
         for id in ids.prefix(Int(count)) {
             if CGDisplayIsBuiltin(id) == 0 {
                 hasExternal = true
-            } else if CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0 {
-                builtinAwake = true
+            } else {
+                builtinID = id
+                if CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0 {
+                    builtinAwake = true
+                }
             }
         }
-        return (hasExternal, builtinAwake)
+        return (hasExternal, builtinAwake, builtinID)
     }
 
     private static func sleepDisplayNow() {

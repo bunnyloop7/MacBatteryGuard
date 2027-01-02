@@ -25,6 +25,18 @@ struct HeaderCard: View {
                             .foregroundStyle(vm.activePowerMode == .lowPower ? .orange : .purple)
                             .help(vm.activePowerMode == .lowPower ? l.helpPowerLowPill : l.helpPowerHighPill)
                     }
+                    if vm.awakeStatus.isPreventingSleep {
+                        Label(
+                            vm.awakeStatus.isHoldingLid ? l.headerAwakeLidPill : l.headerAwakePill,
+                            systemImage: vm.awakeStatus.isHoldingLid ? "laptopcomputer" : "cup.and.saucer.fill"
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.blue.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.blue)
+                        .help(vm.awakeStatus.isHoldingLid ? l.helpHeaderAwakeLid : l.helpHeaderAwake)
+                    }
                 }
                 Spacer()
                 Text(vm.phaseBadgeText)
@@ -94,14 +106,9 @@ struct HeaderCard: View {
         let isCalibrating = vm.decision.map { $0.calibrationStage != .idle } ?? false
         let locked = vm.isApplyingLimit || !vm.conflicts.isEmpty || isCalibrating
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Image(systemName: "sparkles")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(l.presetSectionLabel)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
+            Text(l.presetSectionLabel)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 presetChip(
                     title: l.presetDeskTitle,

@@ -1448,4 +1448,105 @@ struct L10n: Sendable {
     }
     var rowEnergyCapacity: String { t("Energy Capacity", "에너지 용량", "電力量容量", "能量容量") }
     var rowPeakPower: String { t("Recorded Peak Power", "관측 최대 충·방전", "記録最大充放電", "记录峰值充放功率") }
+
+    // Header Awake Indicator, Closed-Lid Display Dimming, Manual Updates & Bundled Skill
+    var headerAwakePill: String { t("Awake", "절전 방지", "起動中", "防休眠") }
+    var headerAwakeLidPill: String { t("Lid-Closed", "덮개 유지", "蓋閉じ維持", "合盖运行") }
+    var helpHeaderAwake: String {
+        t("Sleep prevention is currently active.",
+          "현재 절전 방지가 작동 중입니다.",
+          "現在スリープ防止が有効です。",
+          "当前正在阻止系统休眠。")
+    }
+    var helpHeaderAwakeLid: String {
+        t("Closed-lid sleep prevention is active (unprivileged IOKit hold).",
+          "덮개 닫힘 절전 방지가 작동 중입니다(무권한 IOKit 유지).",
+          "蓋閉じスリープ防止が有効です（管理者権限不要のIOKit制御）。",
+          "合盖防休眠正在运行（无需管理员权限的IOKit保持）。")
+    }
+    var awakeClosedLidOn: String {
+        t("Closed-Lid Mode On", "덮개 닫힘 유지 중", "蓋閉じモード稼働中", "合盖防休眠已开启")
+    }
+    var awakeLidIncludedSub: String {
+        t("Works with the lid closed (no root helper required).",
+          "덮개를 닫아도 유지됩니다(Helper·관리자 권한 불필요).",
+          "蓋を閉じても動作します（Helper・管理者権限不要）。",
+          "合盖也能持续运行（无需Helper或管理员权限）。")
+    }
+    var customDurationTitle: String {
+        t("Custom hours or specific time", "직접 시간·종료 시각 지정", "時間指定・終了時刻", "自定义时长或指定时间")
+    }
+    var closedLidDisplayToggle: String {
+        t("Experimental: keep display awake when lid closes & dim to 0%",
+          "실험 기능: 덮개를 닫아도 화면 유지 + 내장 화면 0% 디밍",
+          "実験的機能: 蓋を閉じても画面を維持し内蔵画面を0%に減光",
+          "实验功能：合盖时保持屏幕唤醒并将内置屏调暗至 0%")
+    }
+    var helpClosedLidDisplay: String {
+        t("For GUI/browser agents. Attempts to dim a lone built-in screen to 0% and restore brightness when reopened. Unverified on all hardware; safety cutoffs still take precedence.",
+          "GUI·브라우저 에이전트용 실험 옵션입니다. 단독 내장 화면 밝기를 0%로 낮추고 덮개를 열면 원래 밝기로 복원합니다. 모든 기기에서 실기 보장되지 않으며 과열·저배터리 차단이 항상 우선합니다.",
+          "GUI・ブラウザエージェント向け実験機能です。単独内蔵画面を0%に減光し開いた際に元の明るさへ戻します。過熱・低残量停止が常に優先されます。",
+          "面向GUI/浏览器代理的实验选项。尝试将单独的内置屏亮度调至0%，开盖后恢复原亮度；过热与低电量保护始终优先。")
+    }
+    var closedLidDisplayWarning: String {
+        t("Experimental (unverified on all Macs). A dimmed screen may stay unlocked; turning on Lock Screen on lid close can block GUI agents. Never store in a closed bag.",
+          "실험 기능입니다. 화면이 어두워져도 잠금이 풀려 있을 수 있으며, 덮개 잠금을 함께 켜면 GUI 에이전트 조작이 막힐 수 있습니다. 닫힌 가방에 넣지 마세요.",
+          "実験機能です。減光中でもロック解除状態が続く場合があり、蓋閉じロックを併用するとGUI操作が止まることがあります。閉じたバッグに入れないでください。",
+          "实验功能：屏幕变暗后可能仍处于解锁状态；若同时开启合盖锁屏可能阻塞GUI代理操作。切勿放入密闭包中。")
+    }
+
+    var updatesAndSkillTitle: String {
+        t("Updates & Agent Skill", "업데이트 및 에이전트 스킬", "アップデートとエージェントSkill", "更新与代理技能")
+    }
+    var checkForUpdates: String {
+        t("Check for Updates", "업데이트 확인", "アップデートを確認", "检查更新")
+    }
+    var checkingUpdates: String {
+        t("Checking…", "확인 중…", "確認中…", "正在检查…")
+    }
+    var helpCheckForUpdates: String {
+        t("Checks GitHub Releases once on click. No automatic background network requests are ever made.",
+          "클릭할 때만 GitHub Releases 최신 버전을 1회 조회합니다. 백그라운드 자동 통신은 하지 않습니다.",
+          "クリック時のみGitHub Releasesを1回確認します。自動バックグラウンド通信は一切行いません。",
+          "仅在点击时查询一次GitHub Releases最新版本，绝不进行后台自动联网。")
+    }
+    var copyAgentSkillCmd: String {
+        t("Copy Agent Skill Command", "에이전트 스킬 명령 복사", "Skill導入コマンドをコピー", "复制代理技能安装命令")
+    }
+    var helpCopyAgentSkillCmd: String {
+        t("Copies the `npx skills add` command to install the bundled MacBatteryGuard skill for Codex, Claude Code, OpenCode, and other agents.",
+          "번들된 MacBatteryGuard 스킬을 Codex·Claude Code·OpenCode 등에 설치하는 `npx skills add` 명령을 복사합니다.",
+          "同梱のMacBatteryGuardスキルをCodex・Claude Code・OpenCode等へ導入する `npx skills add` コマンドをコピーします。",
+          "复制 `npx skills add` 命令，为 Codex、Claude Code、OpenCode 等代理安装内置 MacBatteryGuard 技能。")
+    }
+    var manualUpdatePrivacyNote: String {
+        t("Manual check only (zero background telemetry). Bundled CLI & Skill let agents run `awake ensure` and `preflight`.",
+          "수동 확인 전용(백그라운드 통신 없음). 번들 CLI와 스킬로 에이전트가 `awake ensure`·`preflight`를 직접 호출할 수 있습니다.",
+          "手動確認のみ（バックグラウンド通信なし）。同梱CLIとSkillでエージェントが `awake ensure`・`preflight` を利用できます。",
+          "仅手动检查（无后台联网）。内置 CLI 与技能支持代理直接调用 `awake ensure` 与 `preflight`。")
+    }
+    func upToDateLabel(_ version: String) -> String {
+        t("You're up to date (v\(version)).",
+          "최신 버전입니다 (v\(version)).",
+          "最新バージョンです (v\(version))。",
+          "已是最新版本 (v\(version))。")
+    }
+    func updateAvailableLabel(_ latest: String) -> String {
+        t("New version available: v\(latest)",
+          "새 버전이 있습니다: v\(latest)",
+          "新しいバージョンがあります: v\(latest)",
+          "发现新版本：v\(latest)")
+    }
+    var openReleasePage: String {
+        t("Open Release", "릴리스 열기", "リリースを開く", "打开下载页")
+    }
+    var copyBrewUpgrade: String {
+        t("Copy brew upgrade", "brew 업그레이드 복사", "brew更新コマンドをコピー", "复制 brew 更新命令")
+    }
+    func updateCheckFailed(_ detail: String) -> String {
+        t("Could not check for updates: \(detail)",
+          "업데이트 확인 실패: \(detail)",
+          "アップデート確認に失敗しました: \(detail)",
+          "检查更新失败：\(detail)")
+    }
 }

@@ -43,6 +43,10 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var isDisplayAwakeTriggerActive = false
     @Published private(set) var installedConflicts: [InstalledConflict] = []
     @Published private(set) var copiedConflictID: String?
+    @Published private(set) var updateCheckState: UpdateCheckState = .idle
+    @Published private(set) var copiedSkillInstall = false
+    @Published private(set) var copiedBrewUpgrade = false
+    private var appControlServer: AppControlSocketServer?
     struct StatusBanner: Equatable {
         enum Action: Equatable {
             case revealFile(URL)
@@ -176,12 +180,21 @@ final class AppViewModel: ObservableObject {
         }
         systemHooks.start { [weak self] in
             guard let self else {
-                return SystemHooks.State(isHoldingLid: false, locksWhenLidCloses: false, mutesWhenDisplaySleeps: false)
+                return SystemHooks.State(
+                    isHoldingLid: false,
+                    locksWhenLidCloses: false,
+                    mutesWhenDisplaySleeps: false,
+                    allowsClosedLidDisplayAwake: false
+                )
             }
+            let wantsClosedDisplay = self.awakeStatus.isKeepingDisplayAwake
+                && (self.settings.agentAwake.session?.allowsClosedLidDisplay == true
+                    || self.settings.extra.allowsClosedLidDisplayAwake)
             return SystemHooks.State(
                 isHoldingLid: self.awakeStatus.isHoldingLid,
                 locksWhenLidCloses: self.settings.extra.locksWhenLidCloses,
-                mutesWhenDisplaySleeps: self.settings.extra.mutesWhenDisplaySleeps
+                mutesWhenDisplaySleeps: self.settings.extra.mutesWhenDisplaySleeps,
+                allowsClosedLidDisplayAwake: wantsClosedDisplay
             )
         }
         syncHotkeys()
@@ -191,11 +204,13 @@ final class AppViewModel: ObservableObject {
                 guard let self else { return }
                 self.menuBarItem.show(MenuBarItem.Content(
                     symbol: self.settings.extra.menuBarStyle == .percent ? nil : self.menuBarSymbol,
+                    awakeSymbol: self.menuBarAwakeSymbol,
                     text: self.menuBarText
                 ))
             }
         }
         LinkReceiver.onOpen = { [weak self] url in self?.open(url) }
+        startAppControlServer()
         batteryEvents.start { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refresh()
@@ -631,13 +646,16 @@ final class AppViewModel: ObservableObject {
     }
 
     /// nil minutes keep the Mac awake until the user stops it.
-    func startAwakeSession(minutes: Int?, keepDisplayAwake: Bool? = nil) {
+    func startAwakeSession(minutes: Int?, keepDisplayAwake: Bool? = nil, allowClosedLidDisplay: Bool? = nil) {
         sessionNotice = nil
         let keepDisplay = keepDisplayAwake ?? (settings.agentAwake.sessionKeepDisplayAwake ?? false)
+        let closedLidDisp = allowClosedLidDisplay ?? (keepDisplay && settings.extra.allowsClosedLidDisplayAwake)
         settings.agentAwake.session = AwakeSession(
+            id: UUID().uuidString,
             until: minutes.map { Date().addingTimeInterval(Double(max(1, $0)) * 60) },
             includesLid: true,
-            keepDisplayAwake: keepDisplay ? true : nil
+            keepDisplayAwake: (keepDisplay || closedLidDisp) ? true : nil,
+            allowClosedLidDisplay: closedLidDisp ? true : nil
         )
         persistAndSyncSettings()
     }
@@ -645,11 +663,14 @@ final class AppViewModel: ObservableObject {
     func startAwakeSession(untilHour: Int, minute: Int, keepDisplayAwake: Bool? = nil) {
         sessionNotice = nil
         let keepDisplay = keepDisplayAwake ?? (settings.agentAwake.sessionKeepDisplayAwake ?? false)
+        let closedLidDisp = keepDisplay && settings.extra.allowsClosedLidDisplayAwake
         let target = AwakeSession.nextDate(hour: untilHour, minute: minute)
         settings.agentAwake.session = AwakeSession(
+            id: UUID().uuidString,
             until: target,
             includesLid: true,
-            keepDisplayAwake: keepDisplay ? true : nil
+            keepDisplayAwake: (keepDisplay || closedLidDisp) ? true : nil,
+            allowClosedLidDisplay: closedLidDisp ? true : nil
         )
         persistAndSyncSettings()
     }
@@ -658,6 +679,320 @@ final class AppViewModel: ObservableObject {
         sessionNotice = nil
         settings.agentAwake.session = nil
         persistAndSyncSettings()
+        systemHooks.restoreBuiltinBrightnessIfNeeded()
+    }
+
+    // MARK: - User-Level App Control IPC (Awake CLI without Root Helper)
+
+    var appVersionString: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.1"
+    }
+
+    private func startAppControlServer() {
+        do {
+            let server = try AppControlSocketServer()
+            try server.start { [weak self] command, deadline, reply in
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        reply(AppControlResponse(
+                            ok: false,
+                            errorCode: "APP_SHUTTING_DOWN",
+                            message: "MacBatteryGuard is terminating."
+                        ))
+                        return
+                    }
+                    if Date() > deadline {
+                        reply(AppControlResponse(
+                            ok: false,
+                            errorCode: "TIMED_OUT",
+                            message: "Request expired before execution; run `awake status --json` to verify state."
+                        ))
+                        return
+                    }
+                    reply(self.handleAppControlCommand(command))
+                }
+            }
+            appControlServer = server
+        } catch {
+            fputs("MacBatteryGuard: app control socket unavailable: \(error.localizedDescription)\n", stderr)
+        }
+    }
+
+    private func currentSafetyBlockerCode() -> String? {
+        let block = settings.agentAwake.block(
+            percentage: snapshot.percentage,
+            onBattery: !snapshot.externalConnected,
+            overheated: ProcessInfo.processInfo.thermalState == .critical,
+            unplugConfirmed: isConfirmedUnplugged
+        )
+        switch block {
+        case .overheated: return "OVERHEATED"
+        case .lowBattery: return "LOW_BATTERY"
+        case .unplugged: return "UNPLUGGED"
+        case nil: return nil
+        }
+    }
+
+    private func currentAwakeStatusPayload(now: Date = Date()) -> AwakeStatusPayload {
+        let activeSession = settings.agentAwake.session.flatMap { $0.isExpired(at: now) ? nil : $0 }
+        let topology = SystemHooks.displayTopology
+        let blocker = currentSafetyBlockerCode()
+        let customActive = !activeAwakeWatchedApps.isEmpty
+            || isCPUAwakeActive
+            || isAudioAwakeActive
+            || isDisplayAwakeTriggerActive
+        let permitsClosedDisplay = (activeSession?.allowsClosedLidDisplay == true)
+            || settings.extra.allowsClosedLidDisplayAwake
+        let isProtected = awakeStatus.isPreventingSleep && awakeStatus.isHoldingLid && blocker == nil
+        return AwakeStatusPayload(
+            active: awakeStatus.isPreventingSleep,
+            protected: isProtected,
+            isHoldingLid: awakeStatus.isHoldingLid,
+            isKeepingDisplayAwake: awakeStatus.isKeepingDisplayAwake,
+            allowsClosedLidDisplay: awakeStatus.isKeepingDisplayAwake && permitsClosedDisplay,
+            lastDimStatus: systemHooks.lastDimStatus,
+            manualSessionActive: activeSession != nil,
+            sessionId: activeSession?.effectiveID,
+            endsAt: activeSession?.until,
+            workingAgents: awakeStatus.workingAgents,
+            customTriggersActive: customActive,
+            lidClosed: SystemHooks.isLidClosed,
+            hasExternalDisplay: topology.hasExternal,
+            onACPower: snapshot.externalConnected,
+            batteryPercentage: snapshot.percentage,
+            batteryTemperatureC: snapshot.temperatureC,
+            lowBatteryCutoff: settings.agentAwake.lowBatteryStop ?? AgentAwakeSettings.defaultLowBatteryStop,
+            safetyAutoStop: settings.agentAwake.isSafetyAutoStopEnabled,
+            stopOnUnplug: settings.agentAwake.stopsOnBattery ?? false,
+            safetyBlocker: blocker,
+            conflicts: conflicts,
+            appVersion: appVersionString
+        )
+    }
+
+    private func handleAppControlCommand(_ command: AppControlCommand) -> AppControlResponse {
+        let now = Date()
+        switch command {
+        case .awakeStatus:
+            let payload = currentAwakeStatusPayload(now: now)
+            return AppControlResponse(
+                ok: true,
+                sessionId: payload.sessionId,
+                protected: payload.protected,
+                status: payload
+            )
+
+        case .awakePreflight:
+            let payload = currentAwakeStatusPayload(now: now)
+            let preflight = AwakePreflightPayload.evaluate(status: payload)
+            return AppControlResponse(
+                ok: preflight.readyToCloseLid,
+                errorCode: preflight.readyToCloseLid ? nil : "NOT_READY",
+                message: preflight.readyToCloseLid ? nil : "MacBook is not ready for closed-lid operation.",
+                sessionId: payload.sessionId,
+                protected: payload.protected,
+                nextSteps: preflight.nextSteps.isEmpty ? nil : preflight.nextSteps,
+                status: payload,
+                preflight: preflight
+            )
+
+        case .awakeEnsure(let minutes, let keepDisplay, let allowClosed):
+            if let blocker = currentSafetyBlockerCode() {
+                let payload = currentAwakeStatusPayload(now: now)
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: "BLOCKED_BY_SAFETY",
+                    message: "Cannot enable awake protection while safety blocker '\(blocker)' is active.",
+                    sessionId: payload.sessionId,
+                    changed: false,
+                    protected: false,
+                    nextSteps: AwakePreflightPayload.evaluate(status: payload).nextSteps,
+                    status: payload
+                )
+            }
+            let (merged, changed) = AwakeSession.mergeEnsure(
+                existing: settings.agentAwake.session,
+                requestedMinutes: minutes,
+                requestedKeepDisplay: keepDisplay,
+                requestedClosedLidDisplay: allowClosed,
+                now: now
+            )
+            sessionNotice = nil
+            settings.agentAwake.session = merged
+            persistAndSyncSettings()
+            let updated = currentAwakeStatusPayload(now: Date())
+            if !updated.protected {
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: updated.safetyBlocker != nil ? "BLOCKED_BY_SAFETY" : "LID_HOLD_FAILED",
+                    message: "Awake session was saved, but closed-lid protection is not active.",
+                    sessionId: updated.sessionId,
+                    changed: changed,
+                    protected: false,
+                    nextSteps: AwakePreflightPayload.evaluate(status: updated).nextSteps,
+                    status: updated
+                )
+            }
+            return AppControlResponse(
+                ok: true,
+                sessionId: updated.sessionId,
+                changed: changed,
+                protected: true,
+                status: updated
+            )
+
+        case .awakeStart(let minutes, let keepDisplay, let allowClosed):
+            if let existing = settings.agentAwake.session, !existing.isExpired(at: now) {
+                let payload = currentAwakeStatusPayload(now: now)
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: "SESSION_ALREADY_ACTIVE",
+                    message: "A manual awake session is already active. Use `awake ensure` to extend or reuse it.",
+                    sessionId: existing.effectiveID,
+                    changed: false,
+                    protected: payload.protected,
+                    nextSteps: ["Use `awake ensure <duration> --json` to extend the shared session without replacing it."],
+                    status: payload
+                )
+            }
+            if let blocker = currentSafetyBlockerCode() {
+                let payload = currentAwakeStatusPayload(now: now)
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: "BLOCKED_BY_SAFETY",
+                    message: "Cannot start awake session while safety blocker '\(blocker)' is active.",
+                    changed: false,
+                    protected: false,
+                    nextSteps: AwakePreflightPayload.evaluate(status: payload).nextSteps,
+                    status: payload
+                )
+            }
+            startAwakeSession(
+                minutes: minutes,
+                keepDisplayAwake: (keepDisplay == true) || (allowClosed == true),
+                allowClosedLidDisplay: allowClosed == true
+            )
+            let updated = currentAwakeStatusPayload(now: Date())
+            if !updated.protected {
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: updated.safetyBlocker != nil ? "BLOCKED_BY_SAFETY" : "LID_HOLD_FAILED",
+                    message: "Failed to activate closed-lid protection.",
+                    sessionId: updated.sessionId,
+                    changed: true,
+                    protected: false,
+                    nextSteps: AwakePreflightPayload.evaluate(status: updated).nextSteps,
+                    status: updated
+                )
+            }
+            return AppControlResponse(
+                ok: true,
+                sessionId: updated.sessionId,
+                changed: true,
+                protected: true,
+                status: updated
+            )
+
+        case .awakeStop(let requestedSessionId, let force):
+            guard let existing = settings.agentAwake.session, !existing.isExpired(at: now) else {
+                let payload = currentAwakeStatusPayload(now: now)
+                return AppControlResponse(
+                    ok: true,
+                    message: "No active manual session.",
+                    changed: false,
+                    protected: payload.protected,
+                    status: payload
+                )
+            }
+            if let reqID = requestedSessionId, !force, reqID != existing.effectiveID {
+                let payload = currentAwakeStatusPayload(now: now)
+                return AppControlResponse(
+                    ok: false,
+                    errorCode: "SESSION_MISMATCH",
+                    message: "Active session ID does not match '\(reqID)'. Refusing to stop another session.",
+                    sessionId: existing.effectiveID,
+                    changed: false,
+                    protected: payload.protected,
+                    nextSteps: ["Leave the shared session running, or ask the user before passing --force."],
+                    status: payload
+                )
+            }
+            let stoppedID = existing.effectiveID
+            stopAwakeSession()
+            let updated = currentAwakeStatusPayload(now: Date())
+            return AppControlResponse(
+                ok: true,
+                sessionId: stoppedID,
+                changed: true,
+                protected: updated.protected,
+                status: updated
+            )
+
+        case .awakeDisplay(let keepDisplay, let allowClosed):
+            settings.agentAwake.sessionKeepDisplayAwake = keepDisplay
+            if let allowClosed {
+                settings.extra.allowsClosedLidDisplayAwake = keepDisplay && allowClosed
+            } else if !keepDisplay {
+                settings.extra.allowsClosedLidDisplayAwake = false
+            }
+            if var active = settings.agentAwake.session, !active.isExpired(at: now) {
+                active.keepDisplayAwake = keepDisplay ? true : nil
+                if !keepDisplay {
+                    active.allowClosedLidDisplay = nil
+                } else if let allowClosed {
+                    active.allowClosedLidDisplay = allowClosed ? true : nil
+                }
+                settings.agentAwake.session = active
+            }
+            persistAndSyncSettings()
+            if !keepDisplay || allowClosed == false {
+                systemHooks.restoreBuiltinBrightnessIfNeeded()
+            }
+            let updated = currentAwakeStatusPayload(now: Date())
+            return AppControlResponse(
+                ok: true,
+                sessionId: updated.sessionId,
+                changed: true,
+                protected: updated.protected,
+                status: updated
+            )
+        }
+    }
+
+    // MARK: - Manual Update Check & Bundled Skill Helper
+
+    func checkForUpdates() {
+        guard updateCheckState != .checking else { return }
+        updateCheckState = .checking
+        let current = appVersionString
+        Task { [weak self] in
+            let result = await ManualUpdateChecker.check(currentVersion: current)
+            self?.updateCheckState = result
+        }
+    }
+
+    static let skillInstallCommand =
+        "npx skills add /Applications/MacBatteryGuard.app/Contents/Resources/Skills/macbatteryguard --skill macbatteryguard -g -a '*'"
+    static let brewUpgradeCommand = "brew upgrade --cask macbatteryguard"
+
+    func copySkillInstallCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.skillInstallCommand, forType: .string)
+        copiedSkillInstall = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            copiedSkillInstall = false
+        }
+    }
+
+    func copyBrewUpgradeCommand() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.brewUpgradeCommand, forType: .string)
+        copiedBrewUpgrade = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            copiedBrewUpgrade = false
+        }
     }
 
     func setSafetyAutoStop(_ enabled: Bool) {
@@ -798,6 +1133,7 @@ final class AppViewModel: ObservableObject {
             let reason = l.awakeEndedReason(block)
             sessionNotice = "\(time) \(reason)"
             notify(.awakeEnded, detail: reason)
+            systemHooks.restoreBuiltinBrightnessIfNeeded()
         }
         let watchedIDs = Set(settings.extra.awakeWatchedAppBundleIDs.map { $0.lowercased() })
         let matchedApps: [String]
@@ -839,15 +1175,21 @@ final class AppViewModel: ObservableObject {
         let holdLidForDischarge = keepAwakeForDischarge && settings.extra.allowsClamshellDischarge && block == nil
         let holdLidForAgents = (!workingAgents.isEmpty || customAwakeActive) && settings.extra.agentAwakeCoversLid && block == nil
         let lidClosedNoExt = SystemHooks.isLidClosed && !topology.hasExternal
+        let allowClosedDisplay = (settings.agentAwake.session?.allowsClosedLidDisplay == true)
+            || settings.extra.allowsClosedLidDisplayAwake
         let status = awakeGuard.tick(
             settings: settings.agentAwake,
             workingAgents: block == nil ? workingAgents : [],
             forceAwake: (isCalibrating && safeForWake) || ((keepAwakeForDischarge || isFilling || customAwakeActive) && block == nil),
             holdLid: holdLidForDischarge || holdLidForAgents,
             keepDisplayAwake: settings.agentAwake.session?.keepsDisplayAwake == true,
+            allowClosedLidDisplay: allowClosedDisplay && block == nil,
             isLidClosedWithoutExternalDisplay: lidClosedNoExt
         )
         if awakeStatus != status { awakeStatus = status }
+        if !status.isKeepingDisplayAwake || !allowClosedDisplay || block != nil {
+            systemHooks.restoreBuiltinBrightnessIfNeeded()
+        }
         systemHooks.checkLidState()
     }
 
@@ -1488,6 +1830,8 @@ final class AppViewModel: ObservableObject {
     /// only an unfinished Top Up is undone, because nothing would restore it while the app is closed.
     /// An awake session ends here too. After a crash it is still saved and continues at the next launch.
     private func prepareForTermination() {
+        appControlServer?.stop()
+        appControlServer = nil
         batteryEvents.stop()
         pathMonitor.cancel()
         appThrottleController.prepareForTermination()
