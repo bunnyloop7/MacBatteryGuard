@@ -20,21 +20,30 @@ jobs:
           sw_vers
           swift --version
 
-      - name: Run self-test suite
-        run: swift run macbatteryguardd selftest
+      - name: Run self-test suite & CLI schema check
+        run: |
+          swift run macbatteryguardd selftest
+          swift run macbatteryguardd awake schema | grep -q '"schemaVersion"'
 
       - name: Build release app bundle & DMG
         run: |
           bash scripts/build-app.sh
           bash scripts/package-release.sh --skip-build
 
-      - name: Verify bundle artifacts
+      - name: Verify bundle artifacts & docs parity
         run: |
           test -x dist/MacBatteryGuard.app/Contents/MacOS/MacBatteryGuard
           test -x dist/MacBatteryGuard.app/Contents/MacOS/macbatteryguardd
           test -f dist/MacBatteryGuard.app/Contents/Resources/AppIcon.icns
           test -f dist/MacBatteryGuard.app/Contents/Resources/install-helper.sh
           test -f dist/MacBatteryGuard.app/Contents/Resources/uninstall-helper.sh
+          test -f dist/MacBatteryGuard.app/Contents/Resources/Skills/macbatteryguard/SKILL.md
+          test -f dist/MacBatteryGuard.app/Contents/Resources/Skills/macbatteryguard/LICENSE
+          test -f README.md
+          test -f docs/README.ko.md
+          test -f docs/README.ja.md
+          test -f docs/README.zh-CN.md
+          test -f docs/install-agent.md
           VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" dist/MacBatteryGuard.app/Contents/Info.plist)"
           echo "Packaged version: $VERSION"
           test -f "dist/MacBatteryGuard-${VERSION}-arm64.dmg"

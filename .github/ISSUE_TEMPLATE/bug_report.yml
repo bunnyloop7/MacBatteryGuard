@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug in MacBatteryGuard (battery control, closed-lid awake, CLI, or UI)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please avoid pasting personal tokens, passwords, or private prompts.
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS version & Mac model
+      placeholder: "e.g. macOS 27.4, MacBook Pro 14-inch (M4 Pro)"
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: MacBatteryGuard version & install method
+      placeholder: "e.g. v0.3.1 via Homebrew / DMG / built from source"
+    validations:
+      required: true
+  - type: dropdown
+    id: helper_state
+    attributes:
+      label: Optional Root Helper installed?
+      options:
+        - "No (app only)"
+        - "Yes (Root Helper installed)"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Steps to reproduce, expected behavior, and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional)
+      description: Output of `macbatteryguardd probe` or `macbatteryguardd awake status --json`.
+      render: shell

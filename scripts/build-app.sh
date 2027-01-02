@@ -18,6 +18,10 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$ROOT_DIR/.build/release/MacBatteryGuard" "$MACOS_DIR/MacBatteryGuard"
 cp "$ROOT_DIR/.build/release/macbatteryguardd" "$MACOS_DIR/macbatteryguardd"
 cp "$ROOT_DIR/scripts/install-helper.sh" "$ROOT_DIR/scripts/uninstall-helper.sh" "$RESOURCES_DIR/"
+if [[ -d "$ROOT_DIR/Skills/macbatteryguard" ]]; then
+    mkdir -p "$RESOURCES_DIR/Skills"
+    cp -R "$ROOT_DIR/Skills/macbatteryguard" "$RESOURCES_DIR/Skills/macbatteryguard"
+fi
 if [[ -f "$ROOT_DIR/Assets/AppIcon.icns" ]]; then
     cp "$ROOT_DIR/Assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi

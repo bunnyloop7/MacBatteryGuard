@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Agent Install & Skill Guide
+    url: https://github.com/bunnyloop7/MacBatteryGuard/blob/main/docs/install-agent.md
+    about: Step-by-step guide for installing MacBatteryGuard and its bundled agent skill.
