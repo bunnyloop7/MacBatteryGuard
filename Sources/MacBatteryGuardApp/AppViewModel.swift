@@ -804,13 +804,14 @@ final class AppViewModel: ObservableObject {
                     errorCode: "BLOCKED_BY_SAFETY",
                     message: "Cannot enable awake protection while safety blocker '\(blocker)' is active.",
                     sessionId: payload.sessionId,
+                    created: false,
                     changed: false,
                     protected: false,
                     nextSteps: AwakePreflightPayload.evaluate(status: payload).nextSteps,
                     status: payload
                 )
             }
-            let (merged, changed) = AwakeSession.mergeEnsure(
+            let (merged, created, changed) = AwakeSession.mergeEnsure(
                 existing: settings.agentAwake.session,
                 requestedMinutes: minutes,
                 requestedKeepDisplay: keepDisplay,
@@ -827,6 +828,7 @@ final class AppViewModel: ObservableObject {
                     errorCode: updated.safetyBlocker != nil ? "BLOCKED_BY_SAFETY" : "LID_HOLD_FAILED",
                     message: "Awake session was saved, but closed-lid protection is not active.",
                     sessionId: updated.sessionId,
+                    created: created,
                     changed: changed,
                     protected: false,
                     nextSteps: AwakePreflightPayload.evaluate(status: updated).nextSteps,
@@ -836,6 +838,7 @@ final class AppViewModel: ObservableObject {
             return AppControlResponse(
                 ok: true,
                 sessionId: updated.sessionId,
+                created: created,
                 changed: changed,
                 protected: true,
                 status: updated
@@ -849,6 +852,7 @@ final class AppViewModel: ObservableObject {
                     errorCode: "SESSION_ALREADY_ACTIVE",
                     message: "A manual awake session is already active. Use `awake ensure` to extend or reuse it.",
                     sessionId: existing.effectiveID,
+                    created: false,
                     changed: false,
                     protected: payload.protected,
                     nextSteps: ["Use `awake ensure <duration> --json` to extend the shared session without replacing it."],
@@ -861,6 +865,7 @@ final class AppViewModel: ObservableObject {
                     ok: false,
                     errorCode: "BLOCKED_BY_SAFETY",
                     message: "Cannot start awake session while safety blocker '\(blocker)' is active.",
+                    created: false,
                     changed: false,
                     protected: false,
                     nextSteps: AwakePreflightPayload.evaluate(status: payload).nextSteps,
@@ -879,6 +884,7 @@ final class AppViewModel: ObservableObject {
                     errorCode: updated.safetyBlocker != nil ? "BLOCKED_BY_SAFETY" : "LID_HOLD_FAILED",
                     message: "Failed to activate closed-lid protection.",
                     sessionId: updated.sessionId,
+                    created: true,
                     changed: true,
                     protected: false,
                     nextSteps: AwakePreflightPayload.evaluate(status: updated).nextSteps,
@@ -888,6 +894,7 @@ final class AppViewModel: ObservableObject {
             return AppControlResponse(
                 ok: true,
                 sessionId: updated.sessionId,
+                created: true,
                 changed: true,
                 protected: true,
                 status: updated

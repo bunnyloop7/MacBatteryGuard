@@ -53,13 +53,14 @@ public struct AwakeSession: Codable, Sendable, Equatable {
 
     /// Creates or monotonically extends a shared manual session without shortening its deadline
     /// or downgrading existing display / closed-lid flags.
+    /// `created` is true ONLY when a brand-new session was started (never when extending an existing one).
     public static func mergeEnsure(
         existing: AwakeSession?,
         requestedMinutes: Int?,
         requestedKeepDisplay: Bool? = nil,
         requestedClosedLidDisplay: Bool? = nil,
         now: Date = Date()
-    ) -> (session: AwakeSession, changed: Bool) {
+    ) -> (session: AwakeSession, created: Bool, changed: Bool) {
         let clampedMinutes = requestedMinutes.map { max(1, min(Self.maxMinutes, $0)) }
         let wantsClosedLidDisplay = requestedClosedLidDisplay == true
         let wantsDisplay = (requestedKeepDisplay == true) || wantsClosedLidDisplay
@@ -72,7 +73,7 @@ public struct AwakeSession: Codable, Sendable, Equatable {
                 keepDisplayAwake: wantsDisplay ? true : nil,
                 allowClosedLidDisplay: wantsClosedLidDisplay ? true : nil
             )
-            return (fresh, true)
+            return (fresh, true, true)
         }
 
         var changed = false
@@ -105,7 +106,7 @@ public struct AwakeSession: Codable, Sendable, Equatable {
             current.keepDisplayAwake = true
             changed = true
         }
-        return (current, changed)
+        return (current, false, changed)
     }
 
     /// Computes the next wall-clock occurrence of `hour:minute` strictly after `now` (today or tomorrow).

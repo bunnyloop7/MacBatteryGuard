@@ -2182,43 +2182,43 @@ enum SelfTestRunner {
     private static func checkAwakeCLIAndSocketAndDimRecovery(_ check: (Bool, String, String) -> Void) {
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-        // v0.3.1 #9: AwakeSession.mergeEnsure monotonicity, sessionId stability, and CLI parsing
-        let (s1, c1) = AwakeSession.mergeEnsure(
+        // v0.3.1 #9: AwakeSession.mergeEnsure monotonicity, created vs changed ownership, and CLI parsing
+        let (s1, cr1, c1) = AwakeSession.mergeEnsure(
             existing: nil,
             requestedMinutes: 60,
             requestedKeepDisplay: false,
             requestedClosedLidDisplay: false,
             now: t0
         )
-        let (s2, c2) = AwakeSession.mergeEnsure(
+        let (s2, cr2, c2) = AwakeSession.mergeEnsure(
             existing: s1,
             requestedMinutes: 30, // shorter -> must NOT shorten!
             requestedKeepDisplay: false,
             requestedClosedLidDisplay: false,
             now: t0.addingTimeInterval(60)
         )
-        let (s3, c3) = AwakeSession.mergeEnsure(
+        let (s3, cr3, c3) = AwakeSession.mergeEnsure(
             existing: s2,
-            requestedMinutes: 120, // longer + upgrade display
+            requestedMinutes: 120, // longer + upgrade display -> created MUST be false, changed MUST be true!
             requestedKeepDisplay: true,
             requestedClosedLidDisplay: false,
             now: t0.addingTimeInterval(60)
         )
-        let (s4, c4) = AwakeSession.mergeEnsure(
+        let (s4, cr4, c4) = AwakeSession.mergeEnsure(
             existing: s3,
             requestedMinutes: 60, // shorter + lower display -> must NOT downgrade either!
             requestedKeepDisplay: false,
             requestedClosedLidDisplay: false,
             now: t0.addingTimeInterval(120)
         )
-        let (s5, c5) = AwakeSession.mergeEnsure(
+        let (s5, cr5, c5) = AwakeSession.mergeEnsure(
             existing: s4,
-            requestedMinutes: nil, // forever upgrade + closed-lid display upgrade
+            requestedMinutes: nil, // forever upgrade + closed-lid display upgrade -> created still false!
             requestedKeepDisplay: false,
             requestedClosedLidDisplay: true,
             now: t0.addingTimeInterval(180)
         )
-        let (s6, c6) = AwakeSession.mergeEnsure(
+        let (s6, cr6, c6) = AwakeSession.mergeEnsure(
             existing: s5,
             requestedMinutes: 120, // forever must stay forever
             requestedKeepDisplay: false,
@@ -2236,12 +2236,12 @@ enum SelfTestRunner {
             return false
         }()
         check(
-            c1 && s1.id != nil && s1.until == t0.addingTimeInterval(3600)
-                && !c2 && s2.id == s1.id && s2.until == s1.until
-                && c3 && s3.id == s1.id && s3.keepsDisplayAwake && s3.until == t0.addingTimeInterval(60 + 7200)
-                && !c4 && s4.keepsDisplayAwake && s4.until == s3.until
-                && c5 && s5.until == nil && s5.allowsClosedLidDisplay && s5.keepsDisplayAwake
-                && !c6 && s6.until == nil && s6.allowsClosedLidDisplay
+            cr1 && c1 && s1.id != nil && s1.until == t0.addingTimeInterval(3600)
+                && !cr2 && !c2 && s2.id == s1.id && s2.until == s1.until
+                && !cr3 && c3 && s3.id == s1.id && s3.keepsDisplayAwake && s3.until == t0.addingTimeInterval(60 + 7200)
+                && !cr4 && !c4 && s4.keepsDisplayAwake && s4.until == s3.until
+                && !cr5 && c5 && s5.id == s1.id && s5.until == nil && s5.allowsClosedLidDisplay && s5.keepsDisplayAwake
+                && !cr6 && !c6 && s6.until == nil && s6.allowsClosedLidDisplay
                 && parseStatus == .success(.awake(.status, json: true))
                 && parseEnsure == .success(.awake(.ensure(minutes: 120, keepDisplayAwake: true, allowClosedLidDisplay: nil), json: true))
                 && parseForever == .success(.awake(.start(minutes: nil, keepDisplayAwake: true, allowClosedLidDisplay: true), json: false))
@@ -2249,8 +2249,8 @@ enum SelfTestRunner {
                 && parsePreflight == .success(.awake(.preflight, json: true))
                 && parseSchema == .success(.awake(.schema, json: true))
                 && parseBadDur,
-            "v0.3.1 #9: AwakeSession.mergeEnsure monotonicity (timer/display/closed-lid) and Awake CLI parser work",
-            "c1=\(c1) c2=\(c2) c3=\(c3) c4=\(c4) c5=\(c5) c6=\(c6)"
+            "v0.3.1 #9: AwakeSession.mergeEnsure monotonicity (created vs changed, timer/display/closed-lid) and Awake CLI parser work",
+            "cr1=\(cr1) cr3=\(cr3) c3=\(c3) cr5=\(cr5) c5=\(c5)"
         )
 
         // v0.3.1 #10: AwakePreflightPayload evaluation & AppVersion SemVer comparison

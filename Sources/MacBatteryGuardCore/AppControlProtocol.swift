@@ -258,6 +258,8 @@ public struct AppControlResponse: Codable, Sendable, Equatable {
     public let errorCode: String?
     public let message: String?
     public let sessionId: String?
+    /// True ONLY when this call created a brand-new session (false when extending or reusing an existing session).
+    public let created: Bool?
     public let changed: Bool?
     public let protected: Bool?
     public let nextSteps: [String]?
@@ -270,6 +272,7 @@ public struct AppControlResponse: Codable, Sendable, Equatable {
         errorCode: String? = nil,
         message: String? = nil,
         sessionId: String? = nil,
+        created: Bool? = nil,
         changed: Bool? = nil,
         protected: Bool? = nil,
         nextSteps: [String]? = nil,
@@ -281,6 +284,7 @@ public struct AppControlResponse: Codable, Sendable, Equatable {
         self.errorCode = errorCode
         self.message = message
         self.sessionId = sessionId
+        self.created = created
         self.changed = changed
         self.protected = protected
         self.nextSteps = nextSteps
@@ -304,7 +308,7 @@ public struct AwakeSchemaPayload: Codable, Sendable, Equatable {
         cliPath: "/Applications/MacBatteryGuard.app/Contents/MacOS/macbatteryguardd",
         commands: [
             "awake status [--json]": "Read-only snapshot of awake, lid-hold, display, dimming, and battery safety state.",
-            "awake ensure <duration|forever> [--display] [--closed-lid-display] [--json]": "Create or monotonically extend a shared closed-lid session without shortening an existing timer or downgrading display flags. Exits non-zero if safety-blocked or lid-hold fails.",
+            "awake ensure <duration|forever> [--display] [--closed-lid-display] [--json]": "Create or monotonically extend a shared closed-lid session without shortening an existing timer or downgrading display flags. Returns `created` (true only if brand new) and `changed`; exits non-zero if safety-blocked or lid-hold fails.",
             "awake start <duration|forever> [--display] [--closed-lid-display] [--json]": "Start a fresh session; fails with SESSION_ALREADY_ACTIVE if a manual session is already active.",
             "awake stop [--session <id>] [--force] [--json]": "Stop the manual session. With --session <id>, refuses with SESSION_MISMATCH if owned by a different session.",
             "awake preflight [--json]": "Read-only pre-closure check. Require exit 0 and preflight.readyToCloseLid == true before closing the lid.",
@@ -354,7 +358,8 @@ public final class AppControlIPCClient: Sendable {
         defer { Darwin.close(fd) }
 
         AppControlConstants.setNoSigPipe(fd)
-        AppControlConstants.configureTimeouts(fd, seconds: 3)
+        // Client timeout (6s) intentionally exceeds server pre-execution deadline (2.5s) + execution margin.
+        AppControlConstants.configureTimeouts(fd, seconds: 6)
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

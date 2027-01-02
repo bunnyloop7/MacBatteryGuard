@@ -1489,10 +1489,10 @@ struct L10n: Sendable {
           "面向GUI/浏览器代理的实验选项。尝试将单独的内置屏亮度调至0%，开盖后恢复原亮度；过热与低电量保护始终优先。")
     }
     var closedLidDisplayWarning: String {
-        t("Experimental (unverified on all Macs). A dimmed screen may stay unlocked; turning on Lock Screen on lid close can block GUI agents. Never store in a closed bag.",
-          "실험 기능입니다. 화면이 어두워져도 잠금이 풀려 있을 수 있으며, 덮개 잠금을 함께 켜면 GUI 에이전트 조작이 막힐 수 있습니다. 닫힌 가방에 넣지 마세요.",
-          "実験機能です。減光中でもロック解除状態が続く場合があり、蓋閉じロックを併用するとGUI操作が止まることがあります。閉じたバッグに入れないでください。",
-          "实验功能：屏幕变暗后可能仍处于解锁状态；若同时开启合盖锁屏可能阻塞GUI代理操作。切勿放入密闭包中。")
+        t("Unverified experimental feature. A dimmed screen may stay unlocked, and Lock Screen on lid close can block GUI agents. Brightness restores on reopen or app relaunch (or press the brightness-up key if the app is closed). Never store in a closed bag.",
+          "실기 미검증 실험 기능입니다. 화면이 어두워져도 잠금이 풀려 있을 수 있으며, 덮개 잠금을 함께 켜면 GUI 에이전트가 막힐 수 있습니다. 밝기는 덮개 개방·앱 재실행 시 복원되며 앱이 꺼진 경우 밝기 올림 키로 직접 복구할 수 있습니다. 닫힌 가방에 넣지 마세요.",
+          "実機未検証の実験機能です。減光中でもロック解除状態が続く場合があり、蓋閉じロック併用でGUI操作が止まることがあります。明るさは開蓋・アプリ再起動時に復元されます（アプリ終了時は輝度アップキーで手動回復）。閉じたバッグに入れないでください。",
+          "未经全机型实测的实验功能：屏幕变暗后可能仍处于解锁状态，同时开启合盖锁屏可能阻塞GUI代理。亮度会在开盖或重新打开应用时恢复（若应用未运行可按亮度加键手动恢复）。切勿放入密闭包中。")
     }
 
     var updatesAndSkillTitle: String {

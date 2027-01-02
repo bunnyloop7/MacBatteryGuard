@@ -68,7 +68,7 @@ cp -R dist/MacBatteryGuard.app /Applications/
 - **Unprivileged closed-lid hold:** Uses `caffeinate -ims` plus IOKit clamshell sleep hold (`kPMSetClamshellSleepState`) with a child watcher process. Unlike `pmset disablesleep 1` utilities, it needs no administrator password and restores normal sleep automatically when stopped, exited, or killed.
 - **Automatic prompt detection:** Keeps CPU and network awake only while a prompt is actively running in **Codex, Claude Code, Antigravity, OpenCode, or Kiro** (desktop apps and CLIs; idle open apps are ignored), plus optional triggers for watched apps, CPU load (`30/50/70%`), active audio/calls, or external displays.
 - **Built-in thermal & battery cutoffs:** Stops sleep prevention automatically on critical overheating or when battery drops to your cutoff (default `20%`), with optional stop-on-unplug (15s dock-glitch debounce). Keep the MacBook ventilated; never put an active MacBook in a closed bag.
-- **Experimental closed-lid display awake (default off):** For GUI/browser agents, an opt-in toggle keeps display awake with the lid closed, dims a lone built-in screen to 0%, persists the original brightness to disk, and restores it on reopen, stop, or restart (unless you already raised brightness manually).
+- **Experimental closed-lid display awake (default off, unverified across hardware):** For GUI/browser agents, an opt-in toggle keeps display awake with the lid closed, attempts to dim a lone built-in screen to 0%, persists the original brightness to disk, and restores it on reopen, stop, or app relaunch unless you raised brightness manually (if the app is not relaunched after a crash, press the MacBook brightness-up key to restore manually).
 
 ### Use from Agents or Terminal (`awake` JSON CLI)
 
